@@ -88,10 +88,9 @@ document.addEventListener('click', async (e) => {
 
 // Show only the questions that fit "How many are there?"
 const kinds = document.querySelectorAll('[name=kind]')
-const isNew = location.pathname.endsWith('/new')
 const fit = () => {
   const kind = $('[name=kind]:checked').value
-  for (const part of document.querySelectorAll('[data-for]')) part.hidden = part.dataset.for !== kind || (kind === 'one' && isNew)
+  for (const part of document.querySelectorAll('[data-for]')) part.hidden = part.dataset.for !== kind
 }
 if (kinds.length) {
   kinds.forEach((k) => k.addEventListener('change', fit))

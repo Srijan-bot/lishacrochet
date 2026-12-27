@@ -389,9 +389,10 @@ const hero = () => {
     heads.map(([x, y, s, c, r, k]) => (k === 't' ? tulip(x, y, s, c, r) : daisy(x, y, s, c, c === '#FFF6E6' ? '#F6A800' : '#FFF1DA', 9, r))).join(''), 140)
 }
 
-const save = async (name, markup, width, files) => {
+// `background` drops the see-through layer, which makes the file a third of the size.
+const save = async (name, markup, width, files, background) => {
   const png = new Resvg(markup, { fitTo: { mode: 'width', value: width } }).render().asPng()
-  await Promise.all(files.map(([path, w, quality]) => sharp(png).resize(w).webp({ quality, effort: 5 }).toFile(path)))
+  await Promise.all(files.map(([path, w, quality]) => (background ? sharp(png).flatten({ background }) : sharp(png)).resize(w).webp({ quality, effort: 5 }).toFile(path)))
   console.log(name)
 }
 
@@ -399,4 +400,4 @@ const only = process.argv.slice(2)
 await mkdir('public/samples', { recursive: true })
 const jobs = Object.entries(pictures).filter(([n]) => !only.length || only.includes(n))
 for (const [name, draw] of jobs) await save(name, draw(), W, [[`public/samples/${name}.webp`, 1000, 78], [`public/samples/${name}-s.webp`, 480, 72]])
-if (!only.length || only.includes('hero')) await save('hero', hero(), 1120, [['public/hero.webp', 1120, 78], ['public/hero-s.webp', 720, 74]])
+if (!only.length || only.includes('hero')) await save('hero', hero(), 1120, [['public/hero.webp', 1120, 78], ['public/hero-s.webp', 720, 74]], '#c2185b')

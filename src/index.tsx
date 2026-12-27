@@ -39,7 +39,8 @@ app.get('/img/:key', async (c) => {
 app.use(async (c, next) => {
   c.set('s', await loadSettings(c.env.DB))
   await next()
-  c.header('cache-control', 'private, no-store')
+  // Shop pages may come back instantly with the Back button. Admin pages must not, once signed out.
+  c.header('cache-control', c.req.path.startsWith('/admin') ? 'private, no-store' : 'private, no-cache')
 })
 app.route('/admin', admin)
 app.route('/', shop)

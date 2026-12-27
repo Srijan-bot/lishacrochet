@@ -5,7 +5,6 @@
 body { margin: 0; background: #fff; color: var(--ink); font: 400 1.0625rem/1.45 'Anek Latin', system-ui, sans-serif; padding-bottom: calc(76px + env(safe-area-inset-bottom)); }
 body.bare { padding: 12vh 0 0; }
 main { max-width: 720px; margin: 0 auto; padding: 22px 18px 30px; display: grid; gap: 18px; }
-main > * { min-width: 0; }
 .bare main { max-width: 420px; }
 h1 { margin: 0; font-size: 1.75rem; line-height: 1.15; font-weight: 700; }
 h2 { margin: 0 0 6px; font-size: 1.25rem; font-weight: 700; }

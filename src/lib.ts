@@ -49,10 +49,10 @@ export type Order = {
   message: string
   subtotal: number
   delivery: number
+  total: number
   paid: number
   tracking: string
   hold_until: string
-  stock_taken: number
   buyer_sent: number
   created_at: string
 }
@@ -63,12 +63,10 @@ export type Customer = {
   phone: string
   name: string
   telegram: string
-  pincode: string
   address: string
   notes: string
   follow_up_on: string
   follow_up_note: string
-  created_at: string
 }
 
 /** Everything Lisha can change under Shop in the admin, with what a new shop starts with. */
@@ -81,16 +79,15 @@ export const DEFAULTS = {
   about: 'I crochet and I paint. Every piece in this shop passes through my hands before it reaches yours, and every message is answered by me.',
   about_image: '',
   city: '',
-  delivery: '80',
-  free_above: '1500',
-  extra_days: '0',
-  hold_hours: '12',
+  delivery: 80,
+  free_above: 1500,
+  extra_days: 0,
+  hold_hours: 12,
   reply_text: 'I reply to every message myself.',
   pay_text: 'You pay nothing on this website. Once I confirm your order, I share the payment details in our Telegram chat.',
   returns_text: 'If your parcel arrives damaged, send me a photo on Telegram within 24 hours and I will repair it, replace it or refund you.',
   away: '',
   away_text: 'I am away for a few days. You can look around, and ordering opens again soon.',
-  currency: '₹',
   seller_name: '',
   seller_address: '',
   seller_contact: '',
@@ -99,31 +96,32 @@ export type Settings = typeof DEFAULTS
 
 export const loadSettings = async (db: D1Database): Promise<Settings> => {
   const { results } = await db.prepare('SELECT key, value FROM settings').all<{ key: string; value: string }>()
-  return { ...DEFAULTS, ...Object.fromEntries(results.map((r) => [r.key, r.value])) }
+  return { ...DEFAULTS, ...Object.fromEntries(results.map(({ key, value }) => [key, typeof DEFAULTS[key as keyof Settings] === 'number' ? Number(value) : value])) }
 }
 export const saveSettings = (db: D1Database, values: Partial<Settings>) =>
   db.batch(
     Object.entries(values).map(([k, v]) =>
-      db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').bind(k, v),
+      db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').bind(k, String(v)),
     ),
   )
 
-export const money = (s: Settings, n: number) => s.currency + n.toLocaleString('en-IN')
+export const money = (n: number) => `₹${n.toLocaleString('en-IN')}`
 export const code = (id: number) => `LC-${id}`
 /** Every picture is stored twice: `name.webp` and a small `name-s.webp`. */
 export const small = (src: string) => src.replace(/\.(\w+)$/, '-s.$1')
-export const plural = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`
+export const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
 
 export const iso = (ms = Date.now()) => new Date(ms).toISOString().slice(0, 19) + 'Z'
 const zone = { timeZone: 'Asia/Kolkata' } as const
 export const today = () => new Date().toLocaleDateString('en-CA', zone)
+// Building a formatter is slow, and a list of orders shows hundreds of dates, so these are made once.
+const dayFormat = new Intl.DateTimeFormat('en-IN', { ...zone, day: 'numeric', month: 'short' })
+const timeFormat = new Intl.DateTimeFormat('en-IN', { ...zone, hour: 'numeric', minute: '2-digit', hour12: true })
+export const isDate = (v: string) => !Number.isNaN(Date.parse(v))
 /** "28 Dec" for a date or a time. */
-export const day = (v: string) => new Date(v).toLocaleDateString('en-IN', { ...zone, day: 'numeric', month: 'short' })
+export const day = (v: string) => (isDate(v) ? dayFormat.format(new Date(v)) : v)
 /** "28 Dec, 6:00 pm" */
-export const moment = (v: string) =>
-  `${day(v)}, ${new Date(v).toLocaleTimeString('en-IN', { ...zone, hour: 'numeric', minute: '2-digit', hour12: true })}`
-
-export const holdLeft = (until: string) => (until > iso() ? `Held until ${moment(until)}` : 'The hold has ended, so others can buy these pieces')
+export const moment = (v: string) => (isDate(v) ? `${day(v)}, ${timeFormat.format(new Date(v))}` : v)
 
 /** Returns +<country><number>, or '' when it cannot be a phone number. Bare numbers are read as Indian. */
 export const cleanPhone = (raw: string) => {

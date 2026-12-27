@@ -1,21 +1,21 @@
 import { Hono } from 'hono'
+import { raw } from 'hono/html'
 import type { Child } from 'hono/jsx'
-import { STAGES, alertLisha, buyerMessage, choices, daysFor, getOrder, holds, placeOrder, priceBag, readBag, stageIndex } from './orders'
+import { STAGES, alertLisha, buyerMessage, choices, daysFor, deliveryFor, getOrder, holdState, placeOrder, priceBag, readBag, stageIndex } from './orders'
 import type { Bag, Buyer } from './orders'
-import { cleanPhone, code, day, fields, moment, money, plural, small, tgLink, today } from './lib'
+import { cleanPhone, code, day, fields, isDate, iso, moment, money, plural, small, tgLink, today } from './lib'
 import type { App, Ctx, OrderEvent, Product, Settings } from './lib'
 
-export const NAME = 'Lisha Crocher and painting'
+const NAME = 'Lisha Crocher and painting'
 
 // ---------- Shared pieces ----------
 
-export const Icon = ({ name }: { name: 'bag' | 'plus' | 'send' | 'close' | 'back' | 'copy' }) => {
+const Icon = ({ name }: { name: 'bag' | 'plus' | 'send' | 'close' | 'copy' }) => {
   const d = {
     bag: 'M5 8h14l1 12H4L5 8Zm3.5 2.5V7a3.5 3.5 0 0 1 7 0v3.5',
     plus: 'M12 5v14M5 12h14',
     send: 'M21 4 3 11.2l6 2.3M21 4l-3.2 15.5L9 13.5M21 4 9 13.5m0 0V20l3.4-4.1',
     close: 'M6 6l12 12M18 6 6 18',
-    back: 'M14 6l-6 6 6 6',
     copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
   }[name]
   return (
@@ -24,6 +24,9 @@ export const Icon = ({ name }: { name: 'bag' | 'plus' | 'send' | 'close' | 'back
     </svg>
   )
 }
+
+// Drawn once, because a full shelf shows it on every card.
+const PLUS = raw(String(<Icon name="plus" />))
 
 type PageProps = { c: Ctx; title: string; description?: string; image?: string; at?: string; hidden?: boolean; children: Child }
 
@@ -77,8 +80,8 @@ const Page = ({ c, title, description, image = '/share.png', at, hidden, childre
             <p>{s.pay_text}</p>
             <p>{s.returns_text}</p>
             <p>
-              Delivery is {money(s, Number(s.delivery))}
-              {Number(s.free_above) > 0 && `, and free above ${money(s, Number(s.free_above))}`}.
+              Delivery is {money(s.delivery)}
+              {s.free_above > 0 && `, and free on orders of ${money(s.free_above)} or more`}.
             </p>
           </div>
           {(s.telegram || s.seller_name || s.seller_address || s.seller_contact) && <div>
@@ -110,11 +113,10 @@ const Page = ({ c, title, description, image = '/share.png', at, hidden, childre
 
 /** One short, true line about when and how a piece can be had. */
 const shelfLine = (p: Product, s: Settings) => {
-  if (p.kind !== 'made' && p.stock === 0) return p.kind === 'one' ? 'Found its home' : 'All gone for now'
+  if (p.kind === 'made') return `Made for you in ${plural(daysFor(p, s), 'day')}`
+  if (p.stock === 0) return p.kind === 'one' ? 'Found its home' : 'All gone for now'
   if (p.available <= 0) return 'On hold for someone'
-  if (p.kind === 'one') return 'Only one exists'
-  if (p.kind === 'stock') return `${p.available} ready to send`
-  return `Made for you in ${plural(daysFor(p, s), 'day')}`
+  return p.kind === 'one' ? 'Only one exists' : `${p.available} ready to send`
 }
 
 const Card = ({ p, s, eager }: { p: Product; s: Settings; eager?: boolean }) => (
@@ -125,12 +127,12 @@ const Card = ({ p, s, eager }: { p: Product; s: Settings; eager?: boolean }) => 
         {!!p.sample && <em>Sample</em>}
       </span>
       <strong>{p.title}</strong>
-      <span class="price">{money(s, p.price)}</span>
+      <span class="price">{money(p.price)}</span>
       <small>{shelfLine(p, s)}</small>
     </a>
     {p.available > 0 && !choices(p).length && (
       <button class="round add" data-add={p.id} data-title={p.title} data-image={p.image && small(p.image)} aria-label={`Add ${p.title} to bag`}>
-        <Icon name="plus" />
+        {PLUS}
       </button>
     )}
   </li>
@@ -143,7 +145,7 @@ const Grid = ({ list, s, eager = 0 }: { list: Product[]; s: Settings; eager?: nu
 // Ready pieces first, then her favourites, then the newest.
 const ORDER = 'ORDER BY available > 0 DESC, featured DESC, id DESC'
 
-type Filter = { path: string; name: string; heading: string; where: string; bind?: string | number }
+type Filter = { path: string; name: string; heading: string; where: string; bind?: number }
 const FILTERS: Filter[] = [
   { path: '/shop', name: 'Everything', heading: 'Everything I have made', where: '1' },
   { path: '/shop/crochet', name: 'Crochet', heading: 'Crochet', where: "craft = 'crochet'" },
@@ -207,7 +209,7 @@ shop.get('/', async (c) => {
         <div>
           <h1>{s.headline}</h1>
           <p>{s.intro}</p>
-          <a class="buy sun" href="#pieces">Shop now{from && `, from ${money(s, from)}`}</a>
+          <a class="buy sun" href="#pieces">Shop now{from && `, from ${money(from)}`}</a>
         </div>
         {s.hero ? (
           <img class="photo" src={s.hero} srcset={`${small(s.hero)} 640w, ${s.hero} 1600w`} sizes="(min-width: 700px) 46vw, 92vw" alt="" fetchpriority="high" />
@@ -234,7 +236,7 @@ shop.get('/', async (c) => {
       <HowItWorks s={s} />
 
       <section class="lisha" id="lisha">
-        {s.about_image && <img src={s.about_image} alt="Lisha" loading="lazy" />}
+        {s.about_image && <img src={s.about_image} srcset={`${small(s.about_image)} 640w, ${s.about_image} 1600w`} sizes="(min-width: 700px) 440px, 92vw" alt="Lisha" loading="lazy" />}
         <div>
           <h2>Hello, I am Lisha</h2>
           {s.about.split(/\n+/).map((t) => <p>{t}</p>)}
@@ -256,11 +258,12 @@ shop.get('/', async (c) => {
 })
 
 shop.get('/shop/:kind?/:slug?', async (c) => {
-  const filters = await loadFilters(c.env.DB)
+  const s = c.get('s')
+  const fixed = FILTERS.find((f) => f.path === c.req.path)
+  const [filters, early] = await Promise.all([loadFilters(c.env.DB), fixed && listPieces(c.env.DB, fixed)])
   const filter = filters.find((f) => f.path === c.req.path)
   if (!filter) return c.notFound()
-  const s = c.get('s')
-  const list = await listPieces(c.env.DB, filter)
+  const list = early ?? (await listPieces(c.env.DB, filter))
   return c.html(
     <Page c={c} title={`${filter.heading} | ${NAME}`} at={filter.path}>
       <section class="band">
@@ -283,7 +286,7 @@ shop.get('/p/:slug', async (c) => {
   const pics = images.results.map((i) => i.src)
   const options = choices(p)
   const can = p.available > 0
-  const free = Number(s.free_above) > 0 && p.price >= Number(s.free_above)
+  const delivery = deliveryFor(s, p.price)
   const facts: [string, string][] = [
     ['Size', p.size],
     [p.craft === 'painting' ? 'Made with' : 'Yarn and filling', p.materials],
@@ -311,7 +314,7 @@ shop.get('/p/:slug', async (c) => {
 
         <div class="about">
           <h1>{p.title}</h1>
-          <p class="price">{money(s, p.price)}</p>
+          <p class="price">{money(p.price)}</p>
           <p class="line">{shelfLine(p, s)}{can && p.kind !== 'made' && `, leaves me in ${plural(p.days, 'day')}`}</p>
           {!!p.sample && <p class="note">This is a sample piece, to show how the shop looks.</p>}
 
@@ -326,13 +329,13 @@ shop.get('/p/:slug', async (c) => {
               <button class="buy">Add to bag</button>
             </form>
           ) : s.telegram ? (
-            <a class="buy" href={ask(p.kind !== 'made' && p.stock === 0 ? 'could you make one like' : 'could you tell me if this frees up:')} target="_blank" rel="noopener">
+            <a class="buy" href={ask(p.stock === 0 ? 'could you make one like' : 'could you tell me if this frees up:')} target="_blank" rel="noopener">
               <Icon name="send" /> {p.stock === 0 ? 'Ask for one like it' : 'Ask me if it frees up'}
             </a>
           ) : null}
 
           {can && <ul class="promise">
-            <li>{free ? 'Delivery is free on this piece.' : `Delivery is ${money(s, Number(s.delivery))}, so ${money(s, p.price + Number(s.delivery))} in all.`}</li>
+            <li>{delivery ? `Delivery is ${money(delivery)}, so ${money(p.price + delivery)} in all.` : 'Delivery is free on this piece.'}</li>
             <li>Pay nothing now. You confirm with me on Telegram{s.telegram && `, @${s.telegram}`}.</li>
           </ul>}
 
@@ -344,7 +347,7 @@ shop.get('/p/:slug', async (c) => {
       </article>
       {can && (
         <div class="buybar" hidden>
-          <span><b>{p.title}</b>{money(s, p.price)}</span>
+          <span><b>{p.title}</b>{money(p.price)}</span>
           <button class="buy" data-buybar>Add to bag</button>
         </div>
       )}
@@ -355,14 +358,15 @@ shop.get('/p/:slug', async (c) => {
 
 // ---------- Bag ----------
 
-const BagLines = ({ bag, s }: { bag: Bag; s: Settings }) =>
+const BagLines = ({ bag }: { bag: Bag }) =>
   bag.lines.length === 0 ? (
-    <div class="empty" data-empty>
+    <div class="empty">
       <p>Your bag is empty.</p>
       <a class="buy" href="/shop">See everything I have made</a>
     </div>
   ) : (
     <>
+      <input type="hidden" name="items" form="order" value={JSON.stringify(bag.lines.filter((l) => l.ok).map(({ id, choice, qty }) => ({ id, choice, qty })))} />
       <ul class="lines">
         {bag.lines.map((l) => (
           <li class={l.ok ? '' : 'gone'} data-line={l.id} data-choice={l.choice} data-qty={l.qty}>
@@ -376,20 +380,20 @@ const BagLines = ({ bag, s }: { bag: Bag; s: Settings }) =>
                   <>
                     <button type="button" data-step="-1" aria-label={`One less ${l.p.title}`} disabled={l.qty === 1}>−</button>
                     <span>{l.qty}</span>
-                    <button type="button" data-step="1" aria-label={`One more ${l.p.title}`} disabled={l.qty >= Math.min(10, l.p.available)}>+</button>
+                    <button type="button" data-step="1" aria-label={`One more ${l.p.title}`} disabled={l.qty >= l.max}>+</button>
                   </>
                 )}
                 <button type="button" class="link" data-step="0">Remove</button>
               </div>
             </div>
-            <b>{l.ok && money(s, l.p.price * l.qty)}</b>
+            <b>{l.ok && money(l.p.price * l.qty)}</b>
           </li>
         ))}
       </ul>
       <dl class="bill" data-ready={bag.total > 0 ? '1' : undefined}>
-        <div><dt>Pieces</dt><dd>{money(s, bag.subtotal)}</dd></div>
-        <div><dt>Delivery</dt><dd>{bag.delivery ? money(s, bag.delivery) : 'Free'}</dd></div>
-        <div class="total"><dt>Total</dt><dd>{money(s, bag.total)}</dd></div>
+        <div><dt>Pieces</dt><dd>{money(bag.subtotal)}</dd></div>
+        <div><dt>Delivery</dt><dd>{bag.delivery ? money(bag.delivery) : 'Free'}</dd></div>
+        <div class="total"><dt>Total</dt><dd>{money(bag.total)}</dd></div>
       </dl>
       {bag.total > 0 && <p class="fine">Leaves me in about {plural(bag.days, 'day')} after I confirm.</p>}
     </>
@@ -404,7 +408,7 @@ const Field = ({ name, label, hint, error, value, ...input }: { name: string; la
 )
 
 type Errors = Partial<Record<keyof Buyer | 'form', string>>
-const BagPage = ({ c, b, errors = {} }: { c: Ctx; b?: Partial<Buyer>; errors?: Errors }) => {
+const BagPage = ({ c, b, errors = {} }: { c: Ctx; b?: Buyer; errors?: Errors }) => {
   const s = c.get('s')
   const open = s.telegram && !s.away
   return (
@@ -415,7 +419,6 @@ const BagPage = ({ c, b, errors = {} }: { c: Ctx; b?: Partial<Buyer>; errors?: E
         <div id="lines" aria-live="polite"><p class="empty">Opening your bag…</p></div>
         <form id="order" method="post" action="/order" hidden>
           <h2>Where is it going?</h2>
-          <input type="hidden" name="items" />
           <p class="trap" aria-hidden="true"><label>Leave this empty <input name="website" tabindex={-1} autocomplete="off" /></label></p>
           <Field name="name" label="Your name" value={b?.name} error={errors.name} autocomplete="name" required maxlength={80} />
           <Field name="phone" label="Phone number" hint="I only call if your Telegram message does not reach me." value={b?.phone} error={errors.phone} type="tel" inputmode="tel" autocomplete="tel" required maxlength={20} />
@@ -448,8 +451,7 @@ const BagPage = ({ c, b, errors = {} }: { c: Ctx; b?: Partial<Buyer>; errors?: E
 shop.get('/bag', (c) => c.html(<BagPage c={c} />))
 
 shop.post('/bag/lines', async (c) => {
-  const s = c.get('s')
-  return c.html(<BagLines bag={await priceBag(c.env.DB, s, readBag(await c.req.text()))} s={s} />)
+  return c.html(<BagLines bag={await priceBag(c.env.DB, c.get('s'), readBag(await c.req.text()))} />)
 })
 
 shop.post('/order', async (c) => {
@@ -467,20 +469,22 @@ shop.post('/order', async (c) => {
     ...(!b.name && { name: 'Please tell me your name.' }),
     ...(!phone && { phone: 'Please check this number. It should have 10 digits.' }),
     ...(!/^[1-9]\d{5}$/.test(b.pincode) && { pincode: 'A PIN code has 6 digits.' }),
-    ...(b.needed_by && !(/^\d{4}-\d\d-\d\d$/.test(b.needed_by) && b.needed_by >= today()) && { needed_by: 'Please choose a date from today onwards.' }),
+    ...(b.needed_by && !(/^\d{4}-\d\d-\d\d$/.test(b.needed_by) && isDate(b.needed_by) && b.needed_by >= today()) && { needed_by: 'Please choose a date from today onwards.' }),
   }
   if (Object.keys(errors).length) return again(errors)
 
   const { success } = await c.env.ORDER_LIMIT.limit({ key: c.req.header('cf-connecting-ip') ?? 'local' })
   if (!success) return again({ form: 'That was a lot of orders in one minute. Please wait a little and try again.' }, 429)
-  const waiting = await c.env.DB.prepare(
-    `SELECT COUNT(*) AS n FROM orders o JOIN customers k ON k.id = o.customer_id
-     WHERE k.phone = ? AND o.status = 'new' AND o.hold_until > strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`,
-  ).bind(phone).first<number>('n')
+  const items = readBag(f('items', 5000))
+  const [waiting, bag] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS n FROM orders o JOIN customers k ON k.id = o.customer_id
+       WHERE k.phone = ? AND o.status = 'new' AND o.hold_until > ?`,
+    ).bind(phone, iso()).first<number>('n'),
+    priceBag(c.env.DB, s, items),
+  ])
   if (waiting! >= 3) return again({ form: 'You already have three orders waiting for your Telegram message. Please send me those first.' }, 429)
 
-  const items = readBag(f('items', 5000))
-  const bag = await priceBag(c.env.DB, s, items)
   const asked = items.reduce((n, i) => n + i.qty, 0)
   const got = bag.lines.reduce((n, l) => n + (l.ok ? l.qty : 0), 0)
   if (!got) return again({ form: 'There is nothing in your bag that I can send right now.' })
@@ -488,8 +492,7 @@ shop.post('/order', async (c) => {
 
   const token = await placeOrder(c.env.DB, s, bag, { ...b, phone })
   if (!token) return again({ form: 'Someone else has just taken a piece from your bag. Please check it and try again.' }, 409)
-  const full = (await getOrder(c.env.DB, 'token', token))!
-  c.executionCtx.waitUntil(alertLisha(c.env, s, full, phone, new URL(c.req.url).origin))
+  c.executionCtx.waitUntil(alertLisha(c.env, s, token, phone, new URL(c.req.url).origin))
   return c.redirect(`/o/${token}?placed`, 303)
 })
 
@@ -497,14 +500,16 @@ shop.post('/order', async (c) => {
 
 shop.get('/o/:token', async (c) => {
   const s = c.get('s')
-  const full = await getOrder(c.env.DB, 'token', c.req.param('token'))
+  const token = c.req.param('token')
+  const [full, { results: news }] = await Promise.all([
+    getOrder(c.env.DB, 'token', token),
+    c.env.DB.prepare('SELECT * FROM order_events WHERE order_id = (SELECT id FROM orders WHERE token = ?) AND shared = 1 ORDER BY id DESC').bind(token).all<OrderEvent>(),
+  ])
   if (!full) return c.notFound()
   const { order: o, items } = full
-  const { results: news } = await c.env.DB.prepare('SELECT * FROM order_events WHERE order_id = ? AND shared = 1 ORDER BY id DESC').bind(o.id).all<OrderEvent>()
   const text = buyerMessage(full, new URL(c.req.url).origin)
-  const total = o.subtotal + o.delivery
   const at = stageIndex(o.status)
-  const held = o.hold_until > new Date().toISOString()
+  const hold = holdState(full)
   const unsent = o.status === 'new' && !o.buyer_sent
 
   const [title, lead] = ({
@@ -527,7 +532,7 @@ shop.get('/o/:token', async (c) => {
 
         {o.status === 'new' && s.telegram && (
           <div class="handoff">
-            <a class={unsent ? 'buy wide' : 'quiet'} href={tgLink(s.telegram, text)} target="_blank" rel="noopener" data-tg>
+            <a class={unsent ? 'buy wide' : 'quiet'} href={tgLink(s.telegram, text)} target="_blank" rel="noopener">
               <Icon name="send" /> {unsent ? 'Open Telegram and press Send' : 'Open Telegram again'}
             </a>
             {unsent && (
@@ -559,7 +564,7 @@ shop.get('/o/:token', async (c) => {
             <h2>From my table</h2>
             {news.map((n) => (
               <figure>
-                {n.image && <img src={n.image} alt="" loading="lazy" />}
+                {n.image && <img src={n.image} srcset={`${small(n.image)} 640w, ${n.image} 1600w`} sizes="(min-width: 700px) 600px, 92vw" alt="" loading="lazy" />}
                 <figcaption>{n.text} <time datetime={n.created_at}>{moment(n.created_at)}</time></figcaption>
               </figure>
             ))}
@@ -573,19 +578,19 @@ shop.get('/o/:token', async (c) => {
               <li>
                 {i.image && <img src={small(i.image)} alt="" width="56" height="70" />}
                 <span>{i.title}{i.choice && <small>{i.choice}</small>}{i.qty > 1 && <small>{i.qty} of these</small>}</span>
-                <b>{money(s, i.price * i.qty)}</b>
+                <b>{money(i.price * i.qty)}</b>
               </li>
             ))}
           </ul>
           <dl class="bill">
-            <div><dt>Delivery to {o.pincode}</dt><dd>{o.delivery ? money(s, o.delivery) : 'Free'}</dd></div>
-            <div class="total"><dt>Total</dt><dd>{money(s, total)}</dd></div>
-            {o.paid > 0 && <div><dt>Paid so far</dt><dd>{money(s, o.paid)}</dd></div>}
+            <div><dt>Delivery to {o.pincode}</dt><dd>{o.delivery ? money(o.delivery) : 'Free'}</dd></div>
+            <div class="total"><dt>Total</dt><dd>{money(o.total)}</dd></div>
+            {o.paid > 0 && <div><dt>Paid so far</dt><dd>{money(o.paid)}</dd></div>}
           </dl>
           {o.needed_by && <p>Needed by {day(o.needed_by)}</p>}
           {!!o.gift && <p>A gift, so no price in the parcel.{o.gift_note && <q>{o.gift_note}</q>}</p>}
-          {holds(full) && (
-            <p class="hold">{held ? `Held for you until ${moment(o.hold_until)}.` : 'The hold has ended, so someone else may take these pieces. Message me and I will check.'}</p>
+          {hold !== 'none' && (
+            <p class="hold">{hold === 'live' ? `Held for you until ${moment(o.hold_until)}.` : 'The hold has ended, so someone else may take these pieces. Message me and I will check.'}</p>
           )}
         </section>
         <p class="fine">Keep this page. It always shows where your order is.</p>

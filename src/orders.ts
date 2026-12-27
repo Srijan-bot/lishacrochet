@@ -1,8 +1,9 @@
 import { code, day, iso, money, plural } from './lib'
 import type { Bindings, Order, OrderItem, Product, Settings, Status } from './lib'
 
-export type BagItem = { id: number; choice: string; qty: number }
-export type BagLine = BagItem & { p: Product; ok: boolean }
+type BagItem = { id: number; choice: string; qty: number }
+/** `max` is how many this line could grow to, counting other lines of the same piece. */
+type BagLine = BagItem & { p: Product; ok: boolean; max: number }
 export type Bag = { lines: BagLine[]; subtotal: number; delivery: number; total: number; days: number }
 
 export const readBag = (json: string): BagItem[] => {
@@ -21,7 +22,8 @@ export const readBag = (json: string): BagItem[] => {
 }
 
 export const choices = (p: Product) => p.option_values.split(',').map((v) => v.trim()).filter(Boolean)
-export const daysFor = (p: Product, s: Settings) => p.days + (p.kind === 'made' ? Number(s.extra_days) : 0)
+export const daysFor = (p: Product, s: Settings) => p.days + (p.kind === 'made' ? s.extra_days : 0)
+export const deliveryFor = (s: Settings, subtotal: number) => (s.free_above > 0 && subtotal >= s.free_above ? 0 : s.delivery)
 
 /** Looks up live prices and stock. The browser only ever sends ids and quantities. */
 export const priceBag = async (db: D1Database, s: Settings, items: BagItem[]): Promise<Bag> => {
@@ -37,12 +39,12 @@ export const priceBag = async (db: D1Database, s: Settings, items: BagItem[]): P
     const qty = Math.min(i.qty, spare)
     left.set(p.id, spare - qty)
     const options = choices(p)
-    return [{ ...i, choice: options.length ? (options.includes(i.choice) ? i.choice : options[0]) : '', qty: qty || i.qty, p, ok: qty > 0 }]
+    return [{ ...i, choice: options.length ? (options.includes(i.choice) ? i.choice : options[0]) : '', qty: qty || i.qty, p, ok: qty > 0, max: 0 }]
   })
+  for (const l of lines) l.max = Math.min(10, l.qty + left.get(l.id)!)
   const good = lines.filter((l) => l.ok)
   const subtotal = good.reduce((sum, l) => sum + l.p.price * l.qty, 0)
-  const free = Number(s.free_above)
-  const delivery = !good.length || (free > 0 && subtotal >= free) ? 0 : Number(s.delivery)
+  const delivery = good.length ? deliveryFor(s, subtotal) : 0
   return { lines, subtotal, delivery, total: subtotal + delivery, days: Math.max(0, ...good.map((l) => daysFor(l.p, s))) }
 }
 
@@ -60,14 +62,14 @@ export const placeOrder = async (db: D1Database, s: Settings, bag: Bag, b: Buyer
     GROUP BY s.id HAVING SUM(j.value ->> 'qty') > s.available)`
   const [, order] = await db.batch([
     db
-      .prepare(`INSERT INTO customers (phone, name, pincode) SELECT ?2, ?3, ?4 WHERE ${inStock} ON CONFLICT (phone) DO NOTHING`)
-      .bind(items, b.phone, b.name, b.pincode),
+      .prepare(`INSERT INTO customers (phone, name) SELECT ?2, ?3 WHERE ${inStock} ON CONFLICT (phone) DO NOTHING`)
+      .bind(items, b.phone, b.name),
     db
       .prepare(
         `INSERT INTO orders (token, customer_id, name, pincode, needed_by, gift, gift_note, message, subtotal, delivery, hold_until)
          SELECT ?2, (SELECT id FROM customers WHERE phone = ?3), ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12 WHERE ${inStock}`,
       )
-      .bind(items, token, b.phone, b.name, b.pincode, b.needed_by, b.gift ? 1 : 0, b.gift ? b.gift_note : '', b.message, bag.subtotal, bag.delivery, holdFor(s)),
+      .bind(items, token, b.phone, b.name, b.pincode, b.needed_by, b.gift ? 1 : 0, b.gift ? b.gift_note : '', b.message, bag.subtotal, bag.delivery, holdUntil(s.hold_hours)),
     db
       .prepare(
         `INSERT INTO order_items (order_id, product_id, title, choice, image, price, qty)
@@ -78,19 +80,25 @@ export const placeOrder = async (db: D1Database, s: Settings, bag: Bag, b: Buyer
   ])
   return order.meta.changes ? token : null
 }
-export const holdFor = (s: Settings, hours = Number(s.hold_hours)) => iso(Date.now() + hours * 3_600_000)
+/** How long pieces stay held once the buyer's message has arrived. */
+export const TALKING_HOURS = 48
+export const holdUntil = (hours: number) => iso(Date.now() + hours * 3_600_000)
 
-export type FullOrder = { order: Order; items: OrderItem[] }
+type FullOrder = { order: Order; items: OrderItem[] }
 export const getOrder = async (db: D1Database, by: 'id' | 'token', value: string): Promise<FullOrder | null> => {
-  const order = await db.prepare(`SELECT * FROM orders WHERE ${by} = ?`).bind(value).first<Order>()
-  if (!order) return null
-  const { results } = await db.prepare('SELECT i.*, p.kind FROM order_items i LEFT JOIN products p ON p.id = i.product_id WHERE i.order_id = ? ORDER BY i.id').bind(order.id).all<OrderItem>()
-  return { order, items: results }
+  const [orders, items] = await db.batch([
+    db.prepare(`SELECT * FROM orders WHERE ${by} = ?`).bind(value),
+    db.prepare(`SELECT i.*, p.kind FROM order_items i LEFT JOIN products p ON p.id = i.product_id WHERE i.order_id = (SELECT id FROM orders WHERE ${by} = ?) ORDER BY i.id`).bind(value),
+  ])
+  const order = orders.results[0] as Order | undefined
+  return order ? { order, items: items.results as OrderItem[] } : null
 }
 
-/** True while pieces are set aside for an order. Pieces made after the order have nothing to hold. */
-export const holds = ({ order: o, items }: FullOrder) =>
-  (o.status === 'new' || o.status === 'talking') && items.some((i) => i.kind && i.kind !== 'made')
+/** Whether pieces are set aside for an order. Pieces made after the order have nothing to hold. */
+export const holdState = ({ order: o, items }: FullOrder) => {
+  if ((o.status !== 'new' && o.status !== 'talking') || !items.some((i) => i.kind && i.kind !== 'made')) return 'none'
+  return o.hold_until > iso() ? 'live' : 'ended'
+}
 
 /** What the buyer sends. Plain ASCII where possible: each ₹ costs nine characters of a link's 4,000. */
 export const buyerMessage = ({ order: o, items }: FullOrder, origin: string) => {
@@ -102,7 +110,7 @@ export const buyerMessage = ({ order: o, items }: FullOrder, origin: string) => 
     '',
     ...shown,
     `Delivery: ${o.delivery ? rs(o.delivery) : 'free'}`,
-    `Total: ${rs(o.subtotal + o.delivery)}`,
+    `Total: ${rs(o.total)}`,
     '',
     `Name: ${o.name}`,
     `PIN code: ${o.pincode}`,
@@ -124,39 +132,49 @@ export const STAGES: { status: Status; admin: string; buyer: string; next?: stri
 export const stageIndex = (status: Status) => STAGES.findIndex((x) => x.status === status)
 export const statusName = (status: Status) => STAGES[stageIndex(status)]?.admin ?? 'Cancelled'
 
+/** Where an order can go from here: the next stage first, then cancelling. */
+export const moves = (status: Status): Status[] =>
+  status === 'delivered' || status === 'cancelled' ? [] : [STAGES[stageIndex(status) + 1].status, 'cancelled']
+
+/** From confirmation on, an order's pieces are out of stock. The same rule in SQL and in code. */
+export const SOLD = "status IN ('confirmed', 'making', 'sent', 'delivered')"
+const sold = (status: Status) => stageIndex(status) >= stageIndex('confirmed') // 'cancelled' is -1
+
 /** Moves an order on, taking its pieces out of stock on confirmation and putting them back on cancellation. */
-export const setStatus = async (db: D1Database, s: Settings, o: Order, to: Status) => {
-  const takes = stageIndex(to) >= stageIndex('confirmed') && !o.stock_taken
-  const returns = to === 'cancelled' && !!o.stock_taken
-  const batch: D1PreparedStatement[] = []
-  if (takes || returns)
-    batch.push(
+export const setStatus = async (db: D1Database, o: Order, to: Status): Promise<'moved' | 'moved_already' | 'stock'> => {
+  // Every statement checks the old status, so two taps at once move the order only once. The order itself moves last.
+  const still = 'EXISTS (SELECT 1 FROM orders WHERE id = ?1 AND status = ?2)'
+  const batch = [
+    db.prepare(`INSERT INTO order_events (order_id, text) SELECT ?1, ?3 WHERE ${still}`).bind(o.id, o.status, to === 'cancelled' ? 'Cancelled' : `Moved to: ${statusName(to)}`),
+    db.prepare('UPDATE orders SET status = ?3, hold_until = ?4 WHERE id = ?1 AND status = ?2').bind(o.id, o.status, to, to === 'talking' ? holdUntil(TALKING_HOURS) : o.hold_until),
+  ]
+  if (sold(to) !== sold(o.status))
+    batch.unshift(
       db
         .prepare(
-          `UPDATE products SET stock = stock ${takes ? '-' : '+'} (SELECT SUM(qty) FROM order_items WHERE order_id = ?1 AND product_id = products.id)
-           WHERE kind != 'made' AND id IN (SELECT product_id FROM order_items WHERE order_id = ?1)
-             AND EXISTS (SELECT 1 FROM orders WHERE id = ?1 AND stock_taken = ?2)`,
+          `UPDATE products SET stock = stock ${sold(to) ? '-' : '+'} (SELECT SUM(qty) FROM order_items WHERE order_id = ?1 AND product_id = products.id)
+           WHERE kind != 'made' AND id IN (SELECT product_id FROM order_items WHERE order_id = ?1) AND ${still}`,
         )
-        .bind(o.id, takes ? 0 : 1),
+        .bind(o.id, o.status),
     )
-  batch.push(
-    db
-      .prepare('UPDATE orders SET status = ?, stock_taken = ?, hold_until = ? WHERE id = ? AND status = ?')
-      .bind(to, takes ? 1 : returns ? 0 : o.stock_taken, to === 'talking' ? holdFor(s, 48) : o.hold_until, o.id, o.status),
-    db.prepare('INSERT INTO order_events (order_id, text) VALUES (?, ?)').bind(o.id, to === 'cancelled' ? 'Cancelled' : `Moved to: ${statusName(to)}`),
-  )
-  await db.batch(batch)
+  try {
+    return (await db.batch(batch)).at(-1)!.meta.changes ? 'moved' : 'moved_already'
+  } catch (e) {
+    // products.stock may not go below zero.
+    if (String(e).includes('CHECK constraint')) return 'stock'
+    throw e
+  }
 }
 
 /** Messages Lisha can copy into the chat. */
-export const replies = ({ order: o, items }: FullOrder, s: Settings, origin: string) => {
+export const replies = ({ order: o, items }: FullOrder, origin: string) => {
   const first = o.name.split(' ')[0]
-  const due = o.subtotal + o.delivery - o.paid
+  const due = o.total - o.paid
   const what = items.length === 1 ? items[0].title : plural(items.length, 'piece')
   return [
-    ['Confirm and ask for payment', `Hi ${first}, your order ${code(o.id)} is confirmed: ${what}. The total is ${money(s, o.subtotal + o.delivery)} including delivery. Please send me the full delivery address. I will share my UPI details here in this chat, and only here.`],
+    ['Confirm and ask for payment', `Hi ${first}, your order ${code(o.id)} is confirmed: ${what}. The total is ${money(o.total)} including delivery. Please send me the full delivery address. I will share my UPI details here in this chat, and only here.`],
     ['Payment received', `Thank you ${first}, I have received your payment for ${code(o.id)}. I will send you a photo before it leaves. You can follow it here: ${origin}/o/${o.token}`],
-    ['Ready to send', `${first}, your ${what} is ready and packed.${due > 0 ? ` The balance is ${money(s, due)}.` : ''}`],
+    ['Ready to send', `${first}, your ${what} is ready and packed.${due > 0 ? ` The balance is ${money(due)}.` : ''}`],
     ['On its way', `${first}, ${code(o.id)} is on its way.${o.tracking ? ` Tracking: ${o.tracking}` : ''}`],
   ]
 }
@@ -170,11 +188,11 @@ const bot = (env: Bindings, method: string, body: object) =>
     body: JSON.stringify(body),
   })
 
-export const alertLisha = async (env: Bindings, s: Settings, full: FullOrder, phone: string, origin: string) => {
+export const alertLisha = async (env: Bindings, s: Settings, token: string, phone: string, origin: string) => {
   if (!env.TELEGRAM_BOT_TOKEN || !s.bot_chat) return
-  const { order: o, items } = full
+  const { order: o, items } = (await getOrder(env.DB, 'token', token))!
   const text = [
-    `New order ${code(o.id)}, ${money(s, o.subtotal + o.delivery)}`,
+    `New order ${code(o.id)}, ${money(o.total)}`,
     ...items.map((i) => `${i.qty} x ${i.title}${i.choice && ` (${i.choice})`}`),
     `${o.name}, ${phone}`,
     'If their message does not arrive, call them.',

@@ -1,0 +1,17 @@
+# Without this file, every page checks every picture and font again before showing it.
+/fonts/*
+  Cache-Control: public, max-age=31536000, immutable
+/samples/*
+  Cache-Control: public, max-age=604800
+/hero.webp
+  Cache-Control: public, max-age=604800
+/hero-s.webp
+  Cache-Control: public, max-age=604800
+/logo.svg
+  Cache-Control: public, max-age=604800
+/logo-white.svg
+  Cache-Control: public, max-age=604800
+/shop.css
+  Cache-Control: public, max-age=600, stale-while-revalidate=86400
+/shop.js
+  Cache-Control: public, max-age=600, stale-while-revalidate=86400

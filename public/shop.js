@@ -54,7 +54,7 @@ document.addEventListener('click', (e) => {
 
 const copyText = async (button, source) => {
   const label = button.lastChild
-  const before = label.textContent
+  button.dataset.label ??= label.textContent
   try {
     await navigator.clipboard.writeText(source.textContent)
     label.textContent = ' Copied'
@@ -63,7 +63,7 @@ const copyText = async (button, source) => {
     getSelection().selectAllChildren(source)
     label.textContent = ' Press and hold the text to copy it'
   }
-  setTimeout(() => (label.textContent = before), 3000)
+  setTimeout(() => (label.textContent = button.dataset.label), 3000)
 }
 
 const buy = $('[data-buy]')
@@ -112,9 +112,6 @@ if (lines) {
     const shown = [...lines.querySelectorAll('[data-line]')]
     write(shown.map((l) => ({ id: Number(l.dataset.line), choice: l.dataset.choice, qty: Number(l.dataset.qty) })))
     form.hidden = !$('[data-ready]', lines)
-    form.elements.items.value = JSON.stringify(
-      shown.filter((l) => !l.classList.contains('gone')).map((l) => ({ id: Number(l.dataset.line), choice: l.dataset.choice, qty: Number(l.dataset.qty) })),
-    )
   }
   lines.addEventListener('click', async (e) => {
     const button = e.target.closest('[data-step]')

@@ -46,7 +46,7 @@ after(() => {
 
 // Each request comes from its own address, so the rate limits do not mix tests together.
 const post = (path, data, headers = {}) => {
-  const body = data instanceof FormData ? data : new URLSearchParams(data)
+  const body = data instanceof FormData || data instanceof Blob ? data : new URLSearchParams(data)
   return fetch(SITE + path, { method: 'POST', redirect: 'manual', body, headers: { origin: SITE, cookie, 'cf-connecting-ip': `10.0.0.${++visitor}`, ...headers } })
 }
 const page = async (path) => (await fetch(SITE + path, { headers: { cookie } })).text()
@@ -93,6 +93,7 @@ test('a wrong phone, PIN code or date is explained and nothing is saved', async 
     [{ phone: '12345' }, 'should have 10 digits'],
     [{ pincode: '000000' }, 'has 6 digits'],
     [{ needed_by: '2020-01-01' }, 'from today onwards'],
+    [{ needed_by: '2099-99-99' }, 'from today onwards'],
     [{ name: '' }, 'tell me your name'],
   ]) {
     const res = await buy([{ id: p.id, qty: 1 }], bad)
@@ -116,8 +117,23 @@ test('confirming takes stock once, and cancelling puts it back', async () => {
   await move(id, 'new', 'talking')
   await Promise.all([move(id, 'talking', 'confirmed'), move(id, 'talking', 'confirmed')])
   assert.equal(await stockOf('Stock count'), '1 here')
+  assert.equal((await page(`/admin/orders/${id}`)).split('Moved to: Confirmed').length - 1, 1)
   await move(id, 'confirmed', 'cancelled')
   assert.equal(await stockOf('Stock count'), '3 here')
+  for (const to of ['cancelled', 'new', 'delivered']) assert.equal((await move(id, 'cancelled', to)).status, 400)
+  assert.equal(await stockOf('Stock count'), '3 here')
+})
+
+test('the bag shares one stock between colours of the same piece', async () => {
+  const p = await addPiece('Two colours', { kind: 'stock', stock: '3', price: '100', option_values: 'Pink, Yellow' })
+  const lines = async (pink, yellow) =>
+    (await post('/bag/lines', new Blob([JSON.stringify([{ id: p.id, choice: 'Pink', qty: pink }, { id: p.id, choice: 'Yellow', qty: yellow }])]))).text()
+  const full = await lines(2, 1)
+  assert.equal(full.match(/data-step="1"[^>]*disabled/g).length, 2)
+  assert.equal((await lines(1, 1)).match(/data-step="1"[^>]*disabled/g), null)
+  const items = JSON.parse(full.match(/name="items"[^>]*value="([^"]+)"/)[1].replaceAll('&quot;', '"'))
+  assert.equal((await buy(items)).status, 303)
+  assert.equal(await stockOf('Two colours'), '3 here, 3 on hold')
 })
 
 test('an order cannot be confirmed when its piece is gone', async () => {

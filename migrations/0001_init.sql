@@ -22,7 +22,6 @@ CREATE TABLE products (
   sample INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
-CREATE INDEX products_live ON products (live, featured, id);
 
 CREATE TABLE product_images (
   id INTEGER PRIMARY KEY,
@@ -50,7 +49,6 @@ CREATE TABLE customers (
   phone TEXT NOT NULL UNIQUE,
   name TEXT NOT NULL,
   telegram TEXT NOT NULL DEFAULT '',
-  pincode TEXT NOT NULL DEFAULT '',
   address TEXT NOT NULL DEFAULT '',
   notes TEXT NOT NULL DEFAULT '',
   follow_up_on TEXT NOT NULL DEFAULT '',
@@ -73,12 +71,11 @@ CREATE TABLE orders (
   message TEXT NOT NULL DEFAULT '',
   subtotal INTEGER NOT NULL,
   delivery INTEGER NOT NULL,
+  total INTEGER GENERATED ALWAYS AS (subtotal + delivery) VIRTUAL,
   paid INTEGER NOT NULL DEFAULT 0 CHECK (paid >= 0),
   tracking TEXT NOT NULL DEFAULT '',
   -- Pieces stay held for this order until this time, unless the order is confirmed.
   hold_until TEXT NOT NULL,
-  -- 1 once the pieces have been taken out of products.stock.
-  stock_taken INTEGER NOT NULL DEFAULT 0,
   -- 1 once the buyer says they pressed Send.
   buyer_sent INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
@@ -118,15 +115,17 @@ CREATE TABLE settings (
 ) WITHOUT ROWID;
 
 -- What a buyer can still order: stock minus pieces held by open orders.
+-- Confirming an order takes its pieces out of products.stock, so later stages hold nothing here.
 CREATE VIEW shelf AS
+-- It starts from the few open orders, so shop pages do not read every past sale.
 SELECT p.*,
-  CASE WHEN p.kind = 'made' THEN 99 ELSE p.stock - COALESCE((
-    SELECT SUM(i.qty) FROM order_items i JOIN orders o ON o.id = i.order_id
-    WHERE i.product_id = p.id AND o.stock_taken = 0 AND o.status IN ('new', 'talking')
-      AND o.hold_until > strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-  ), 0) END AS available,
+  CASE WHEN p.kind = 'made' THEN 99 ELSE p.stock - COALESCE(h.qty, 0) END AS available,
   COALESCE((SELECT src FROM product_images m WHERE m.product_id = p.id ORDER BY m.sort, m.id LIMIT 1), '') AS image
-FROM products p;
+FROM products p LEFT JOIN (
+  SELECT i.product_id, SUM(i.qty) AS qty FROM orders o JOIN order_items i ON i.order_id = o.id
+  WHERE o.status IN ('new', 'talking') AND o.hold_until > strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+  GROUP BY i.product_id
+) h ON h.product_id = p.id;
 
 INSERT INTO occasions (slug, name, sort) VALUES
   ('birthday', 'Birthday', 1),

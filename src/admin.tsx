@@ -1,9 +1,9 @@
 import { Hono } from 'hono'
 import type { Child } from 'hono/jsx'
 import { pairingWord, requireAdmin, signIn, signOut } from './auth'
-import { DEFAULTS, cleanHandle, code, day, fields, holdLeft, moment, money, plural, saveSettings, slugify, small, tgLink, today } from './lib'
+import { DEFAULTS, cleanHandle, code, day, fields, moment, money, plural, saveSettings, slugify, small, tgLink, today } from './lib'
 import type { App, Bindings, Ctx, Customer, Order, OrderEvent, Product, Settings, Status } from './lib'
-import { STAGES, findChat, getOrder, holdFor, holds, replies, setStatus, stageIndex, statusName } from './orders'
+import { SOLD, STAGES, TALKING_HOURS, findChat, getOrder, holdState, holdUntil, moves, replies, setStatus, stageIndex, statusName } from './orders'
 
 export const admin = new Hono<App>()
 
@@ -53,6 +53,19 @@ const SAID: Record<string, string> = {
 }
 const back = (c: Ctx, path: string, said = 'saved') => c.redirect(`${path}?said=${said}`, 303)
 
+const Text = ({ name, label, hint, value, rows, ...rest }: { name: string; label: string; hint?: string; value?: string | number | null; rows?: number; [k: string]: unknown }) => (
+  <>
+    <label for={name}>{label}</label>
+    {rows ? <textarea id={name} name={name} rows={rows} {...rest}>{value}</textarea> : <input id={name} name={name} value={value ?? ''} {...rest} />}
+    {hint && <p class="hint">{hint}</p>}
+  </>
+)
+const Tick = ({ label, ...input }: { label: string; name: string; [k: string]: unknown }) => (
+  <label class="tick"><input type="checkbox" value="1" {...input} /> <span>{label}</span></label>
+)
+const Thumb = ({ src }: { src: string }) =>
+  src ? <img src={small(src)} alt="" width="52" height="65" loading="lazy" /> : <span class="nopic" />
+
 // ---------- Sign in ----------
 
 const Login = ({ c, to, error }: { c: Ctx; to: string; error?: string }) => (
@@ -60,8 +73,7 @@ const Login = ({ c, to, error }: { c: Ctx; to: string; error?: string }) => (
     <form method="post" action="/admin/login" class="stack">
       <input type="hidden" name="to" value={to} />
       <input type="text" name="username" value="lisha" autocomplete="username" hidden />
-      <label for="key">Your admin key</label>
-      <input id="key" name="key" type="password" autocomplete="current-password" required autofocus />
+      <Text name="key" label="Your admin key" type="password" autocomplete="current-password" required autofocus />
       {error && <p class="said" role="alert">{error}</p>}
       <button>Sign in</button>
     </form>
@@ -105,12 +117,12 @@ const listOrders = async (db: D1Database, where: string, ...bind: (string | numb
       .all<Row>()
   ).results
 
-const OrderList = ({ list, s }: { list: Row[]; s: Settings }) => (
+const OrderList = ({ list }: { list: Row[] }) => (
   <ul class="rows">
     {list.map((o) => (
       <li>
         <a href={`/admin/orders/${o.id}`}>
-          {o.image ? <img src={small(o.image)} alt="" width="52" height="65" loading="lazy" /> : <span class="nopic" />}
+          <Thumb src={o.image} />
           <span>
             <b>{o.name}</b>
             <small>{code(o.id)}, {o.what}</small>
@@ -120,7 +132,7 @@ const OrderList = ({ list, s }: { list: Row[]; s: Settings }) => (
               {o.status === 'new' && !!o.buyer_sent && <i class="tag due">Says they sent it</i>}
             </small>
           </span>
-          <span class="end"><b>{money(s, o.subtotal + o.delivery)}</b><small>{day(o.created_at)}</small></span>
+          <span class="end"><b>{money(o.total)}</b><small>{day(o.created_at)}</small></span>
         </a>
       </li>
     ))}
@@ -134,9 +146,9 @@ admin.get('/', async (c) => {
     listOrders(db, "o.status IN ('new', 'talking', 'confirmed', 'making') ORDER BY o.needed_by = '', o.needed_by, o.id"),
     db.prepare("SELECT * FROM customers WHERE follow_up_on != '' AND follow_up_on <= ? ORDER BY follow_up_on").bind(today()).all<Customer>(),
     db.prepare(
-      `SELECT (SELECT COUNT(*) FROM (SELECT status FROM orders ORDER BY id DESC LIMIT 30)) AS recent,
-              (SELECT COUNT(*) FROM (SELECT status, stock_taken FROM orders ORDER BY id DESC LIMIT 30) WHERE status NOT IN ('new', 'cancelled')) AS reached,
-              (SELECT COALESCE(SUM(subtotal + delivery), 0) FROM orders WHERE stock_taken = 1 AND created_at >= ?) AS month`,
+      `SELECT COUNT(*) AS recent, SUM(status NOT IN ('new', 'cancelled')) AS reached,
+              (SELECT COALESCE(SUM(total), 0) FROM orders WHERE ${SOLD} AND created_at >= ?) AS month
+       FROM (SELECT status FROM orders ORDER BY id DESC LIMIT 30)`,
     ).bind(`${today().slice(0, 7)}-01`).first<{ recent: number; reached: number; month: number }>(),
     db.prepare('SELECT COUNT(*) AS n FROM products WHERE sample = 1').first<number>('n'),
   ])
@@ -156,7 +168,7 @@ admin.get('/', async (c) => {
         </section>
       )}
       <p class="figures">
-        <span><b>{money(s, stats!.month)}</b> confirmed this month</span>
+        <span><b>{money(stats!.month)}</b> confirmed this month</span>
         {stats!.recent > 0 && <span><b>{stats!.reached} of {stats!.recent}</b> latest orders reached your Telegram</span>}
       </p>
       {follow.results.length > 0 && (
@@ -175,7 +187,7 @@ admin.get('/', async (c) => {
           <section>
             <h2>{statusName(status)} <small>{list.length}</small></h2>
             {status === 'new' && <p class="hint">Saved on the website, but not matched to a Telegram message yet. If none arrives, call them.</p>}
-            <OrderList list={list} s={s} />
+            <OrderList list={list} />
           </section>
         )
       })}
@@ -202,7 +214,7 @@ admin.get('/orders', async (c) => {
           <a href={v ? `/admin/orders?status=${v}` : '/admin/orders'} aria-current={!q && v === status ? 'page' : undefined}>{label}</a>
         ))}
       </nav>
-      {list.length ? <OrderList list={list} s={c.get('s')} /> : <p class="empty">No orders here.</p>}
+      {list.length ? <OrderList list={list} /> : <p class="empty">No orders here.</p>}
     </Page>,
   )
 })
@@ -210,7 +222,6 @@ admin.get('/orders', async (c) => {
 const orderFor = async (c: Ctx) => getOrder(c.env.DB, 'id', c.req.param('id')!)
 
 admin.get('/orders/:id', async (c) => {
-  const s = c.get('s')
   const full = await orderFor(c)
   if (!full) return c.notFound()
   const { order: o, items } = full
@@ -218,15 +229,15 @@ admin.get('/orders/:id', async (c) => {
     c.env.DB.prepare('SELECT * FROM customers WHERE id = ?').bind(o.customer_id).first<Customer>(),
     c.env.DB.prepare('SELECT * FROM order_events WHERE order_id = ? ORDER BY id DESC').bind(o.id).all<OrderEvent>(),
   ])
-  const total = o.subtotal + o.delivery
-  const next = STAGES[stageIndex(o.status)]?.next
+  const [next, cancel] = moves(o.status)
+  const hold = holdState(full)
   const path = `/admin/orders/${o.id}`
   return c.html(
     <Page c={c} title={`${code(o.id)}, ${o.name}`} at="Orders" back="/admin/orders">
       <p><i class={`tag ${o.status}`}>{statusName(o.status)}</i> {o.needed_by && <i class="tag due">Needed by {day(o.needed_by)}</i>}</p>
-      {holds(full) && <p class="hint">{holdLeft(o.hold_until)}</p>}
+      {hold !== 'none' && <p class="hint">{hold === 'live' ? `Held until ${moment(o.hold_until)}` : 'The hold has ended, so others can buy these pieces'}</p>}
       <div class="actions">
-        <a class="btn" href={k!.telegram ? tgLink(k!.telegram) : `https://t.me/${k!.phone}`} target="_blank" rel="noopener">Open Telegram</a>
+        <a class="btn" href={tgLink(k!.telegram || k!.phone)} target="_blank" rel="noopener">Open Telegram</a>
         <a class="btn" href={`tel:${k!.phone}`}>Call {k!.phone}</a>
         <a class="btn" href={`/admin/people/${k!.id}`}>About {o.name.split(' ')[0]}</a>
       </div>
@@ -235,16 +246,16 @@ admin.get('/orders/:id', async (c) => {
         <ul class="rows">
           {items.map((i) => (
             <li><div>
-              {i.image ? <img src={small(i.image)} alt="" width="52" height="65" /> : <span class="nopic" />}
+              <Thumb src={i.image} />
               <span><b>{i.title}</b><small>{[i.choice, i.qty > 1 && `${i.qty} of these`].filter(Boolean).join(', ')}</small></span>
-              <span class="end"><b>{money(s, i.price * i.qty)}</b></span>
+              <span class="end"><b>{money(i.price * i.qty)}</b></span>
             </div></li>
           ))}
         </ul>
         <dl class="facts">
-          <div><dt>Delivery to {o.pincode}</dt><dd>{money(s, o.delivery)}</dd></div>
-          <div><dt>Total</dt><dd><b>{money(s, total)}</b></dd></div>
-          <div><dt>Still to pay</dt><dd><b>{money(s, Math.max(0, total - o.paid))}</b></dd></div>
+          <div><dt>Delivery to {o.pincode}</dt><dd>{money(o.delivery)}</dd></div>
+          <div><dt>Total</dt><dd><b>{money(o.total)}</b></dd></div>
+          <div><dt>Still to pay</dt><dd><b>{money(Math.max(0, o.total - o.paid))}</b></dd></div>
           {k!.address && <div><dt>Address</dt><dd class="pre">{k!.address}</dd></div>}
           {!!o.gift && <div><dt>Gift</dt><dd>No price in the parcel</dd></div>}
           {o.gift_note && <div><dt>Card says</dt><dd class="pre">{o.gift_note}</dd></div>}
@@ -254,7 +265,7 @@ admin.get('/orders/:id', async (c) => {
 
       <section>
         <h2>Replies you can copy</h2>
-        {replies(full, s, new URL(c.req.url).origin).map(([name, text], i) => (
+        {replies(full, new URL(c.req.url).origin).map(([name, text], i) => (
           <details><summary>{name}</summary><p id={`r${i}`}>{text}</p><button type="button" data-copy={`#r${i}`}>Copy</button></details>
         ))}
       </section>
@@ -262,12 +273,9 @@ admin.get('/orders/:id', async (c) => {
       <section>
         <h2>Payment and delivery</h2>
         <form method="post" action={`${path}/edit`} class="stack">
-          <label for="paid">Paid so far</label>
-          <input id="paid" name="paid" inputmode="numeric" value={String(o.paid)} />
-          <label for="delivery">Delivery charge</label>
-          <input id="delivery" name="delivery" inputmode="numeric" value={String(o.delivery)} />
-          <label for="tracking">Courier and tracking number</label>
-          <input id="tracking" name="tracking" value={o.tracking} />
+          <Text name="paid" label="Paid so far" value={o.paid} inputmode="numeric" />
+          <Text name="delivery" label="Delivery charge" value={o.delivery} inputmode="numeric" />
+          <Text name="tracking" label="Courier and tracking number" value={o.tracking} />
           <button>Save</button>
         </form>
       </section>
@@ -275,10 +283,9 @@ admin.get('/orders/:id', async (c) => {
       <section>
         <h2>Add an update</h2>
         <form method="post" action={`${path}/note`} class="stack">
-          <label for="text">What happened?</label>
-          <textarea id="text" name="text" rows={2} required maxlength={500} />
+          <Text name="text" label="What happened?" rows={2} required maxlength={500} />
           <Photos name="image" max={1} label="Add a photo" value={[]} />
-          <label class="tick"><input type="checkbox" name="shared" value="1" /> <span>Show this on the buyer's order page</span></label>
+          <Tick name="shared" label="Show this on the buyer's order page" />
           <button>Add update</button>
         </form>
         <ul class="log">
@@ -290,11 +297,11 @@ admin.get('/orders/:id', async (c) => {
       </section>
 
       <div class="actions">
-        {holds(full) && <form method="post" action={`${path}/hold`}><button class="btn">Hold for 48 more hours</button></form>}
+        {hold !== 'none' && <form method="post" action={`${path}/hold`}><button class="btn">Hold for {TALKING_HOURS} more hours</button></form>}
         <a class="btn" href={`/o/${o.token}`} target="_blank">See the buyer's page</a>
-        {o.status !== 'cancelled' && o.status !== 'delivered' && (
+        {cancel && (
           <form method="post" action={`${path}/status`} data-confirm="Cancel this order? Its pieces go back on sale.">
-            <input type="hidden" name="from" value={o.status} /><input type="hidden" name="to" value="cancelled" />
+            <input type="hidden" name="from" value={o.status} /><input type="hidden" name="to" value={cancel} />
             <button class="btn danger">Cancel order</button>
           </form>
         )}
@@ -303,8 +310,8 @@ admin.get('/orders/:id', async (c) => {
       {next && (
         <form class="next" method="post" action={`${path}/status`}>
           <input type="hidden" name="from" value={o.status} />
-          <input type="hidden" name="to" value={STAGES[stageIndex(o.status) + 1].status} />
-          <button>{next}</button>
+          <input type="hidden" name="to" value={next} />
+          <button>{STAGES[stageIndex(o.status)].next}</button>
         </form>
       )}
     </Page>,
@@ -317,19 +324,13 @@ admin.post('/orders/:id/status', async (c) => {
   const f = await fields(c)
   const path = `/admin/orders/${full.order.id}`
   const to = f('to') as Status
-  // A second tap, or a page left open, must not move the order twice.
+  // A page left open must not move the order twice.
   if (f('from') !== full.order.status) return back(c, path, 'moved_already')
-  if (to !== 'cancelled' && stageIndex(to) !== stageIndex(full.order.status) + 1) return c.text('That step is not possible.', 400)
-  try {
-    await setStatus(c.env.DB, c.get('s'), full.order, to)
-  } catch (e) {
-    if (String(e).includes('CHECK constraint')) return back(c, path, 'stock')
-    throw e
-  }
-  return back(c, path, 'moved')
+  if (!moves(full.order.status).includes(to)) return c.text('That step is not possible.', 400)
+  return back(c, path, await setStatus(c.env.DB, full.order, to))
 })
 admin.post('/orders/:id/hold', async (c) => {
-  await c.env.DB.prepare('UPDATE orders SET hold_until = ? WHERE id = ?').bind(holdFor(c.get('s'), 48), c.req.param('id')).run()
+  await c.env.DB.prepare("UPDATE orders SET hold_until = ? WHERE id = ? AND status IN ('new', 'talking')").bind(holdUntil(TALKING_HOURS), c.req.param('id')).run()
   return back(c, `/admin/orders/${c.req.param('id')}`)
 })
 const whole = (v: string) => Math.max(0, Math.round(Number(v.replace(/[^\d.]/g, '')) || 0))
@@ -395,7 +396,6 @@ const dropPhoto = async (env: Bindings, src: string) => {
 const KINDS = { one: 'Only one exists', stock: 'Ready, I have a few', made: 'I make it after the order' }
 
 admin.get('/pieces', async (c) => {
-  const s = c.get('s')
   const { results } = await c.env.DB.prepare('SELECT * FROM shelf ORDER BY id DESC').all<Product>()
   return c.html(
     <Page c={c} title="Pieces" at="Pieces">
@@ -406,13 +406,13 @@ admin.get('/pieces', async (c) => {
       <ul class="rows">
         {results.map((p) => (
           <li><a href={`/admin/pieces/${p.id}`}>
-            {p.image ? <img src={small(p.image)} alt="" width="52" height="65" loading="lazy" /> : <span class="nopic" />}
+            <Thumb src={p.image} />
             <span>
               <b>{p.title}</b>
               <small>{p.kind === 'made' ? KINDS.made : p.stock === 0 ? 'Sold' : p.available < p.stock ? `${p.stock} here, ${p.stock - p.available} on hold` : `${p.stock} here`}</small>
               <small>{!p.live && <i class="tag">Hidden</i>}{!!p.featured && <i class="tag confirmed">Favourite</i>}{!!p.sample && <i class="tag due">Sample</i>}</small>
             </span>
-            <span class="end"><b>{money(s, p.price)}</b></span>
+            <span class="end"><b>{money(p.price)}</b></span>
           </a></li>
         ))}
       </ul>
@@ -431,14 +431,6 @@ const loadPiece = async (db: D1Database, id: number) => {
   return { p, images: images.results.map((i) => i.src), occasions: occasions.results }
 }
 
-const Text = ({ name, label, hint, value, rows, ...rest }: { name: string; label: string; hint?: string; value?: string | number | null; rows?: number; [k: string]: unknown }) => (
-  <>
-    <label for={name}>{label}</label>
-    {rows ? <textarea id={name} name={name} rows={rows} {...rest}>{value}</textarea> : <input id={name} name={name} value={value ?? ''} {...rest} />}
-    {hint && <p class="hint">{hint}</p>}
-  </>
-)
-
 const PieceForm = ({ c, p, images, occasions, error }: { c: Ctx; p: Partial<Product>; images: string[]; occasions: Occasion[]; error?: string }) => (
   <Page c={c} title={p.id ? p.title! : 'Add a piece'} at="Pieces" back="/admin/pieces">
     {error && <p class="said bad" role="alert">{error}</p>}
@@ -449,14 +441,14 @@ const PieceForm = ({ c, p, images, occasions, error }: { c: Ctx; p: Partial<Prod
       <Text name="price" label="Price in rupees" value={p.price} required inputmode="numeric" />
       <fieldset class="picks">
         <legend>What is it?</legend>
-        {[['crochet', 'Crochet'], ['painting', 'Painting']].map(([v, t]) => <label class="tick"><input type="radio" name="craft" value={v} checked={(p.craft ?? 'crochet') === v} /> <span>{t}</span></label>)}
+        {[['crochet', 'Crochet'], ['painting', 'Painting']].map(([v, t]) => <Tick type="radio" name="craft" value={v} checked={(p.craft ?? 'crochet') === v} label={t} />)}
       </fieldset>
       <fieldset class="picks">
         <legend>How many are there?</legend>
-        {Object.entries(KINDS).map(([v, t]) => <label class="tick"><input type="radio" name="kind" value={v} checked={(p.kind ?? 'one') === v} /> <span>{t}</span></label>)}
+        {Object.entries(KINDS).map(([v, t]) => <Tick type="radio" name="kind" value={v} checked={(p.kind ?? 'one') === v} label={t} />)}
       </fieldset>
       <div data-for="stock"><Text name="stock" label="How many do you have now?" value={p.stock ?? 1} inputmode="numeric" /></div>
-      <div data-for="one" hidden={!p.id}><label class="tick"><input type="checkbox" name="sold" value="1" checked={p.kind === 'one' && p.stock === 0} /> <span>It is sold. Keep showing it as "Found its home".</span></label></div>
+      {p.id && <div data-for="one"><Tick name="sold" checked={p.kind === 'one' && p.stock === 0} label='It is sold. Keep showing it as "Found its home".' /></div>}
       <Text name="days" label="Days until it leaves you" value={p.days ?? 3} inputmode="numeric" />
       <Text name="description" label="Tell its story" value={p.description} rows={4} maxlength={2000} hint="What is it, who is it for, what makes it yours?" />
       <details open={!!(p.size || p.materials || p.care)}>
@@ -473,10 +465,10 @@ const PieceForm = ({ c, p, images, occasions, error }: { c: Ctx; p: Partial<Prod
       </details>
       <fieldset class="picks">
         <legend>Good for</legend>
-        {occasions.map((o) => <label class="tick"><input type="checkbox" name="occasions" value={o.id} checked={!!o.picked} /> <span>{o.name}</span></label>)}
+        {occasions.map((o) => <Tick name="occasions" value={o.id} checked={!!o.picked} label={o.name} />)}
       </fieldset>
-      <label class="tick"><input type="checkbox" name="featured" value="1" checked={!!p.featured} /> <span>Favourite. Show it first.</span></label>
-      <label class="tick"><input type="checkbox" name="live" value="1" checked={p.live === undefined || !!p.live} /> <span>Show it in the shop</span></label>
+      <Tick name="featured" checked={!!p.featured} label="Favourite. Show it first." />
+      <Tick name="live" checked={p.live === undefined || !!p.live} label="Show it in the shop" />
       <div class="next"><button>{p.id ? 'Save changes' : 'Add this piece'}</button></div>
     </form>
     {p.id && (
@@ -497,13 +489,21 @@ admin.get('/pieces/:id{[0-9]+}', async (c) => {
   return p ? c.html(<PieceForm c={c} p={p} images={images} occasions={occasions} />) : c.notFound()
 })
 
-admin.post('/pieces/remove-samples', async (c) => {
-  await c.env.DB.batch([
-    c.env.DB.prepare('DELETE FROM products WHERE sample = 1 AND id NOT IN (SELECT product_id FROM order_items WHERE product_id IS NOT NULL)'),
-    c.env.DB.prepare('UPDATE products SET live = 0, sample = 0 WHERE sample = 1'),
+/** Deletes the matching pieces and their photos, but only hides those that are part of an order. Returns true if any were hidden. */
+const removePieces = async (env: Bindings, where: 'sample = ?' | 'id = ?', value: number) => {
+  const { results: photos } = await env.DB.prepare(`SELECT src FROM product_images WHERE product_id IN (SELECT id FROM products WHERE ${where})`).bind(value).all<{ src: string }>()
+  const [, hidden] = await env.DB.batch([
+    env.DB.prepare(`DELETE FROM products WHERE ${where} AND NOT EXISTS (SELECT 1 FROM order_items i WHERE i.product_id = products.id)`).bind(value),
+    env.DB.prepare(`UPDATE products SET live = 0, sample = 0 WHERE ${where}`).bind(value),
   ])
+  for (const { src } of photos) await dropPhoto(env, src)
+  return hidden.meta.changes > 0
+}
+admin.post('/pieces/remove-samples', async (c) => {
+  await removePieces(c.env, 'sample = ?', 1)
   return back(c, '/admin/pieces', 'removed')
 })
+admin.post('/pieces/:id{[0-9]+}/remove', async (c) => back(c, '/admin/pieces', (await removePieces(c.env, 'id = ?', Number(c.req.param('id')))) ? 'used' : 'removed'))
 
 admin.post('/pieces/:id{new|[0-9]+}', async (c) => {
   const db = c.env.DB
@@ -549,25 +549,12 @@ admin.post('/pieces/:id{new|[0-9]+}', async (c) => {
   return back(c, id ? `/admin/pieces/${id}` : '/admin/pieces')
 })
 
-admin.post('/pieces/:id{[0-9]+}/remove', async (c) => {
-  const id = Number(c.req.param('id'))
-  const { images } = await loadPiece(c.env.DB, id)
-  if (await c.env.DB.prepare('SELECT 1 FROM order_items WHERE product_id = ?').bind(id).first()) {
-    await c.env.DB.prepare('UPDATE products SET live = 0 WHERE id = ?').bind(id).run()
-    return back(c, '/admin/pieces', 'used')
-  }
-  await c.env.DB.prepare('DELETE FROM products WHERE id = ?').bind(id).run()
-  for (const src of images) await dropPhoto(c.env, src)
-  return back(c, '/admin/pieces', 'removed')
-})
-
 // ---------- People ----------
 
 admin.get('/people', async (c) => {
-  const s = c.get('s')
   const q = (c.req.query('q') ?? '').trim()
   const { results } = await c.env.DB.prepare(
-    `SELECT k.*, COUNT(o.id) AS orders, COALESCE(SUM(CASE WHEN o.stock_taken = 1 THEN o.subtotal + o.delivery END), 0) AS spent
+    `SELECT k.*, COUNT(o.id) AS orders, COALESCE(SUM(CASE WHEN o.${SOLD} THEN o.total END), 0) AS spent
      FROM customers k LEFT JOIN orders o ON o.customer_id = k.id
      WHERE k.name LIKE ?1 OR k.phone LIKE ?1 OR k.telegram LIKE ?1 OR k.notes LIKE ?1
      GROUP BY k.id ORDER BY MAX(COALESCE(o.id, 0)) DESC LIMIT 200`,
@@ -579,7 +566,7 @@ admin.get('/people', async (c) => {
         {results.map((k) => (
           <li><a href={`/admin/people/${k.id}`}>
             <span><b>{k.name}</b><small>{k.phone}{k.telegram && `, @${k.telegram}`}</small>{k.notes && <small>{k.notes.slice(0, 70)}</small>}</span>
-            <span class="end"><b>{money(s, k.spent)}</b><small>{plural(k.orders, 'order')}</small></span>
+            <span class="end"><b>{money(k.spent)}</b><small>{plural(k.orders, 'order')}</small></span>
           </a></li>
         ))}
       </ul>
@@ -595,7 +582,7 @@ admin.get('/people/:id', async (c) => {
   return c.html(
     <Page c={c} title={k.name} at="People" back="/admin/people">
       <div class="actions">
-        <a class="btn" href={k.telegram ? tgLink(k.telegram) : `https://t.me/${k.phone}`} target="_blank" rel="noopener">Open Telegram</a>
+        <a class="btn" href={tgLink(k.telegram || k.phone)} target="_blank" rel="noopener">Open Telegram</a>
         <a class="btn" href={`tel:${k.phone}`}>Call {k.phone}</a>
       </div>
       <form method="post" class="stack">
@@ -607,7 +594,7 @@ admin.get('/people/:id', async (c) => {
         <Text name="follow_up_note" label="Remind me about" value={k.follow_up_note} placeholder="Her sister's birthday" />
         <div class="next"><button>Save</button></div>
       </form>
-      <section><h2>Orders</h2><OrderList list={orders} s={c.get('s')} /></section>
+      <section><h2>Orders</h2><OrderList list={orders} /></section>
     </Page>,
   )
 })
@@ -629,10 +616,10 @@ admin.get('/shop', async (c) => {
       <form method="post" class="stack">
         <h2>Ordering</h2>
         <Text name="telegram" label="Your Telegram username" value={s.telegram} placeholder="lisha_crocher" hint="Every order opens a chat with this account. Without it, nobody can order." />
-        <label class="tick"><input type="checkbox" name="away" value="1" checked={!!s.away} /> <span>I am away. Pause new orders.</span></label>
+        <Tick name="away" checked={!!s.away} label="I am away. Pause new orders." />
         <Text name="away_text" label="What to say while you are away" value={s.away_text} rows={2} />
         <Text name="extra_days" label="Extra days for made-to-order pieces" value={s.extra_days} inputmode="numeric" hint="Raise this when your queue is long. Buyers see it on every piece you make after the order." />
-        <Text name="hold_hours" label="Hours to hold pieces for a new order" value={s.hold_hours} inputmode="numeric" hint="Long enough for you to sleep. It becomes 48 hours once their message arrives." />
+        <Text name="hold_hours" label="Hours to hold pieces for a new order" value={s.hold_hours} inputmode="numeric" hint={`Long enough for you to sleep. It becomes ${TALKING_HOURS} hours once their message arrives.`} />
 
         <h2>Prices and promises</h2>
         <Text name="delivery" label="Delivery charge in rupees" value={s.delivery} inputmode="numeric" />
@@ -688,8 +675,8 @@ admin.post('/shop', async (c) => {
   const badHandle = !!f('telegram') && !handle
   const next: Partial<Settings> = { telegram: badHandle ? s.telegram : handle, away: f('away') ? '1' : '' }
   for (const k of PLAIN) next[k] = f(k, 2000)
-  for (const k of NUMBERS) next[k] = String(whole(f(k)))
-  if (next.hold_hours === '0') next.hold_hours = DEFAULTS.hold_hours
+  for (const k of NUMBERS) next[k] = whole(f(k))
+  if (!next.hold_hours) next.hold_hours = DEFAULTS.hold_hours
   if (!next.headline) next.headline = DEFAULTS.headline
   for (const k of ['hero', 'about_image'] as const) next[k] = pictures(f(k, 2000))[0] ?? ''
   await saveSettings(c.env.DB, next)
