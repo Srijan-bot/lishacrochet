@@ -1,4 +1,4 @@
-import { raw } from 'hono/html'
+﻿import { raw } from 'hono/html'
 import type { Child } from 'hono/jsx'
 import { CRAFTS, money, tgLink } from './lib'
 import type { Ctx } from './lib'
@@ -7,7 +7,7 @@ import type { Ctx } from './lib'
 
 export const NAME = 'Lisha Crocher and painting'
 
-export const Icon = ({ name }: { name: 'bag' | 'menu' | 'plus' | 'send' | 'close' | 'copy' }) => {
+export const Icon = ({ name }: { name: 'bag' | 'menu' | 'plus' | 'send' | 'close' | 'copy' | 'heart' | 'person' }) => {
   const d = {
     bag: 'M5 8h14l1 12H4L5 8Zm3.5 2.5V7a3.5 3.5 0 0 1 7 0v3.5',
     menu: 'M4 7h16M4 12h16M4 17h16',
@@ -15,6 +15,8 @@ export const Icon = ({ name }: { name: 'bag' | 'menu' | 'plus' | 'send' | 'close
     send: 'M21 4 3 11.2l6 2.3M21 4l-3.2 15.5L9 13.5M21 4 9 13.5m0 0V20l3.4-4.1',
     close: 'M6 6l12 12M18 6 6 18',
     copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
+    heart: 'M12 20S4 15 4 9.2A4.2 4.2 0 0 1 12 7a4.2 4.2 0 0 1 8 2.2C20 15 12 20 12 20Z',
+    person: 'M12 11.5a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM4.5 20.5c.6-4 3.5-6 7.5-6s6.9 2 7.5 6',
   }[name]
   return (
     <svg class="icon" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -33,6 +35,7 @@ type PageProps = { c: Ctx; title: string; description?: string; image?: string; 
 
 export const Page = ({ c, title, description, image = '/share.png', at, hidden, children }: PageProps) => {
   const s = c.get('s')
+  const me = c.get('me')
   const origin = new URL(c.req.url).origin
   const version = c.env.VERSION.id.slice(0, 8)
   return (
@@ -57,7 +60,7 @@ export const Page = ({ c, title, description, image = '/share.png', at, hidden, 
           <link rel="stylesheet" href={`/shop.css?v=${version}`} />
           <script src={`/shop.js?v=${version}`} type="module"></script>
         </head>
-        <body>
+        <body data-me={me ? JSON.stringify(me.wishes) : undefined}>
           <a class="skip" href="#main">Skip to the shop</a>
           {s.away && <p class="notice">{s.away_text}</p>}
           <header class="top">
@@ -65,6 +68,7 @@ export const Page = ({ c, title, description, image = '/share.png', at, hidden, 
               <img src="/logo.svg" alt="" width="124" height="80" />
             </a>
             <nav aria-label="Shop"><NavLinks at={at} /></nav>
+            <a class="me-link" href="/me" aria-label={me ? 'My account' : 'My orders and saved pieces'}><Icon name="person" /></a>
             <a class="bag-link" href="/bag">
               <Icon name="bag" />
               <span class="sr">Your bag</span>
@@ -85,13 +89,14 @@ export const Page = ({ c, title, description, image = '/share.png', at, hidden, 
               </p>
               <p><a href="/#lisha">About me</a></p>
             </div>
-            {(s.telegram || s.seller_name || s.seller_address || s.seller_contact) && <div>
+            {(s.telegram || s.bot_name || s.seller_name || s.seller_address || s.seller_contact) && <div>
               <h2>Reach me</h2>
               {s.telegram && (
                 <p>
                   <a href={tgLink(s.telegram)}>@{s.telegram}</a> on Telegram. I only ever write from this account.
                 </p>
               )}
+              {s.bot_name && <p>News about your order comes from <a href={tgLink(s.bot_name)}>@{s.bot_name}</a>.</p>}
               {s.seller_name && <p>{s.seller_name}</p>}
               {s.seller_address && <p>{s.seller_address}</p>}
               {s.seller_contact && <p>Questions or complaints: {s.seller_contact}</p>}
@@ -102,7 +107,7 @@ export const Page = ({ c, title, description, image = '/share.png', at, hidden, 
               <img src="/logo-white.svg" alt="" width="124" height="80" />
               <button class="menu-button" data-close><Icon name="close" /> Close</button>
             </div>
-            <nav aria-label="Shop"><NavLinks at={at} /></nav>
+            <nav aria-label="Shop"><NavLinks at={at} /><a href="/me" aria-current={at === '/me' ? 'page' : undefined}>My orders and saved pieces</a></nav>
           </dialog>
           <dialog class="sheet" id="added" aria-labelledby="added-title">
             <button class="round" data-close aria-label="Close"><Icon name="close" /></button>

@@ -12,10 +12,18 @@ export type Bindings = {
   SUPABASE_BUCKET: string
   /** Needed to sign in, and to add and delete photos. */
   SUPABASE_KEY?: string
-  /** Optional. When set, Lisha gets a Telegram message for every new order. */
+  /** The bot that sends order news. Without it, buyers follow their order page and Lisha tells them herself. */
   TELEGRAM_BOT_TOKEN?: string
+  /** Buyer accounts. Without both, nobody can sign in, and everything else still works. */
+  GOOGLE_CLIENT_ID?: string
+  GOOGLE_CLIENT_SECRET?: string
+  /** Only the tests set these, to stand in for Telegram and Google. */
+  TELEGRAM_API?: string
+  GOOGLE_API?: string
 }
-export type App = { Bindings: Bindings; Variables: { s: Settings } }
+/** Someone who signed in with Google. */
+export type Account = { id: number; email: string; name: string; chat: string; link: string; wishes: number[] }
+export type App = { Bindings: Bindings; Variables: { s: Settings; me: Account | null } }
 export type Ctx = Context<App>
 
 /** What Lisha makes. The key is stored with each piece; the rest is what buyers see. */
@@ -49,11 +57,15 @@ export type Product = {
   available: number
   image: string
 }
+/** What the database keeps. Where an order really stands also depends on payments and offers: see stepOf in orders.ts. */
 export type Status = 'new' | 'talking' | 'confirmed' | 'making' | 'sent' | 'delivered' | 'cancelled'
 export type Order = {
   id: number
   token: string
+  /** The date and order number in hexadecimal. It names an order but never opens one. */
+  code: string
   customer_id: number
+  account_id: number | null
   status: Status
   name: string
   pincode: string
@@ -65,12 +77,25 @@ export type Order = {
   delivery: number
   total: number
   paid: number
+  address: string
+  /** The Telegram chat that follows this order, or ''. */
+  chat: string
+  /** Where news goes: that chat, or else the one of its account. */
+  reach: string
+  courier: string
   tracking: string
+  tracking_url: string
+  rest_at: string
+  refunded: number
+  untold: string
   hold_until: string
-  buyer_sent: number
   created_at: string
+  /** The reference number the buyer sent and Lisha has not checked yet, or null. */
+  claim: string | null
+  /** How often Lisha could not find a payment for this order. */
+  missing: number
 }
-export type OrderItem = { id: number; product_id: number | null; title: string; choice: string; image: string; price: number; qty: number; kind: Product['kind'] | null }
+export type OrderItem = { id: number; product_id: number | null; title: string; choice: string; image: string; price: number; qty: number; kind: Product['kind'] | null; days: number | null }
 /** What a buyer asked for in a custom order, and what Lisha offered. */
 export type Custom = {
   order_id: number
@@ -88,6 +113,10 @@ export type Custom = {
   ready_by: string
   quoted_at: string
   agreed_at: string
+  /** The price the buyer suggested, or 0. */
+  counter: number
+  counter_note: string
+  final: number
 }
 export type OrderEvent = { id: number; text: string; image: string; shared: number; created_at: string }
 export type Customer = {
@@ -103,7 +132,12 @@ export type Customer = {
 
 /** Everything Lisha can change under Shop in the admin, with what a new shop starts with. */
 export const DEFAULTS = {
+  /** Nobody can order until this is set. */
+  upi_id: '',
+  upi_name: '',
   telegram: '',
+  bot_name: '',
+  /** Lisha's own chat with the bot, for alerts. */
   bot_chat: '',
   headline: 'Crocheted and painted by me, Lisha.',
   intro: 'Flowers that never wilt, soft little friends, small paintings, and bottles painted by hand.',
@@ -116,8 +150,8 @@ export const DEFAULTS = {
   extra_days: 0,
   hold_hours: 12,
   reply_text: 'I reply to every message myself.',
-  pay_text: 'You pay nothing on this website. Once I confirm your order, I share the payment details in our Telegram chat.',
-  returns_text: 'If your parcel arrives damaged, send me a photo on Telegram within 24 hours and I will repair it, replace it or refund you.',
+  pay_text: 'You pay by UPI, straight to me, on your own order page. If I cannot send your order, you get everything back.',
+  returns_text: 'If your parcel arrives damaged, send me a photo within 24 hours and I will repair it, replace it or refund you.',
   custom_off: '',
   // What custom pieces start from. 0 shows nothing.
   custom_crochet: 0,
@@ -133,6 +167,9 @@ export const DEFAULTS = {
 }
 export type Settings = typeof DEFAULTS
 
+/** Whether anyone can order right now. */
+export const isOpen = (s: Settings) => !!s.upi_id && !s.away
+
 export const loadSettings = async (db: D1Database): Promise<Settings> => {
   const { results } = await db.prepare('SELECT key, value FROM settings').all<{ key: string; value: string }>()
   return { ...DEFAULTS, ...Object.fromEntries(results.map(({ key, value }) => [key, typeof DEFAULTS[key as keyof Settings] === 'number' ? Number(value) : value])) }
@@ -145,7 +182,6 @@ export const saveSettings = (db: D1Database, values: Partial<Settings>) =>
   )
 
 export const money = (n: number) => `₹${n.toLocaleString('en-IN')}`
-export const code = (id: number) => `LC-${id}`
 /** Every picture is stored twice: `name.webp` and a small `name-s.webp`. */
 export const small = (src: string) => src.replace(/\.(\w+)$/, '-s.$1')
 export const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
@@ -173,6 +209,8 @@ export const cleanHandle = (raw: string) => {
   const h = raw.trim().replace(/^(https?:\/\/)?(t\.me|telegram\.me)\//i, '').replace(/^@/, '').replace(/[/?].*$/, '')
   return /^[a-z]\w{4,31}$/i.test(h) ? h : ''
 }
+/** An address like name@bank, or ''. */
+export const cleanUpi = (raw: string) => (/^[\w.-]{2,}@[a-z][a-z0-9]+$/i.test(raw.trim()) ? raw.trim() : '')
 export const slugify = (v: string) =>
   v.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'piece'
 

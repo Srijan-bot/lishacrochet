@@ -56,9 +56,10 @@ button { cursor: pointer; }
 /* On phones the tagline would be too small to read, so the header shows only the name. */
 .logo img { width: 92px; aspect-ratio: 124 / 60; object-fit: cover; object-position: top; }
 .top nav { display: none; }
-.top nav a, .bag-link, .menu-button { display: flex; align-items: center; min-height: 48px; padding: 0 14px; text-decoration: none; font-weight: 550; white-space: nowrap; }
+.top nav a, .me-link, .bag-link, .menu-button { display: flex; align-items: center; min-height: 48px; padding: 0 14px; text-decoration: none; font-weight: 550; white-space: nowrap; }
 .menu-button { gap: 8px; padding: 0 0 0 10px; border: 0; background: none; }
 .top nav a[aria-current], .top nav a:hover { text-decoration: underline; text-decoration-thickness: 3px; text-decoration-color: var(--pink); text-underline-offset: 7px; }
+.me-link { padding: 0 12px; }
 .bag-link { position: relative; padding: 0 12px; }
 .bag-link b {
   position: absolute; top: 3px; right: 0; min-width: 22px; height: 22px; padding: 0 5px; border-radius: 11px;
@@ -117,6 +118,11 @@ a:hover > .pic img { transform: scale(1.04); }
 .card small { font-size: .9375rem; color: var(--soft); }
 .card .add { position: absolute; right: 8px; top: 0; margin-top: calc(125% - 56px); color: var(--pink); }
 .card .add:hover { background: var(--pink); color: #fff; }
+.card .heart { position: absolute; right: 8px; top: 8px; }
+.heart { color: var(--pink); }
+.heart[aria-pressed=true] path { fill: currentColor; }
+.about .heart { position: absolute; right: var(--gutter); top: -6px; background: var(--blush); }
+.about h1 { padding-right: 56px; }
 .gone .pic img { filter: saturate(.35) opacity(.6); }
 .more { font-weight: 650; padding: 10px 0; }
 .empty { padding: 26px 0; }
@@ -156,7 +162,7 @@ footer p { color: #d9e6e1; }
 .gallery nav { display: flex; gap: 8px; padding: 10px 18px 0; overflow-x: auto; }
 .gallery nav a { flex: 0 0 60px; }
 .gallery nav img { aspect-ratio: 4 / 5; object-fit: cover; border-radius: 6px; }
-.about { display: grid; gap: 16px; padding: 0 var(--gutter) 30px; }
+.about { position: relative; display: grid; gap: 16px; padding: 0 var(--gutter) 30px; }
 .about .price { font-size: 1.7rem; line-height: 1; }
 .about .line { font-weight: 600; color: var(--plum); margin-top: -6px; }
 .note, .alert { padding: 14px 16px; border-radius: 10px; background: #fff0cc; }
@@ -269,7 +275,28 @@ dt { color: var(--soft); }
 .offer .bill .total { font-size: 1.1875rem; }
 .offer form { display: grid; }
 
+/* Account */
+.mine { width: 100%; max-width: 640px; }
+.mine li { display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--line); }
+.mine li > a { flex: 1; display: grid; grid-template-columns: 56px 1fr auto; gap: 14px; align-items: center; padding: 12px 0; text-decoration: none; }
+.mine img, .mine .nopic { width: 56px; aspect-ratio: 4 / 5; object-fit: cover; border-radius: 8px; background: var(--blush); }
+.mine span { display: grid; }
+.mine b { font-weight: 600; line-height: 1.3; }
+.mine small { color: var(--soft); font-size: .9375rem; }
+.mine i { font-style: normal; color: var(--plum); font-weight: 600; font-size: .9375rem; }
+[data-here] .band + .band { padding-top: 0; }
+
 /* Order page */
+.stack { display: grid; gap: 14px; }
+.upi { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-radius: 10px; background: #fff; border: 2px solid var(--line); }
+.upi span { display: grid; color: var(--soft); font-size: .9375rem; }
+.upi b { color: var(--ink); font-size: 1.125rem; overflow-wrap: anywhere; }
+.upi .quiet { flex: none; }
+.pay header b { font-size: 2.3rem; }
+.pay form { display: grid; gap: 14px; padding-top: 14px; border-top: 2px dashed #e6a9bf; }
+.pay figure { display: grid; justify-items: center; gap: 10px; }
+.pay svg:not(.icon) { width: 200px; padding: 12px; border-radius: 10px; background: #fff; }
+.pay figcaption { max-width: 30em; text-align: center; color: var(--soft); font-size: .9375rem; }
 .order .lead { font-size: 1.1875rem; }
 .handoff { display: grid; gap: 12px; }
 .handoff form { display: grid; }
@@ -315,6 +342,7 @@ pre { margin: 12px 0 0; padding: 14px; background: var(--blush); border-radius: 
   .lisha:has(img) { grid-template-columns: 1fr 1.3fr; align-items: center; gap: 50px; }
   .piece { grid-template-columns: 1.05fr 1fr; gap: 50px; padding: 20px var(--gutter) 40px; align-items: start; }
   .piece .about { padding: 0; }
+  .about .heart { right: 0; }
   .gallery { position: sticky; top: 100px; }
   .gallery ul { border-radius: 12px; }
   .gallery li { max-height: none; }

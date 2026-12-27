@@ -1,6 +1,5 @@
-import { code, day, iso, money, plural } from './lib'
-import type { Bindings, Custom, Order, OrderItem, Product, Settings, Status } from './lib'
-import { MAKES, ideaMessage } from './requests'
+import { iso } from './lib'
+import type { Custom, Order, OrderItem, Product, Settings, Status } from './lib'
 
 type BagItem = { id: number; choice: string; qty: number }
 /** `max` is how many this line could grow to, counting other lines of the same piece. */
@@ -56,13 +55,13 @@ export const priceBag = async (db: D1Database, s: Settings, items: BagItem[]): P
   return { lines, subtotal, delivery, total: subtotal + delivery, days: Math.max(0, ...good.map((l) => daysFor(l.p, s))) }
 }
 
-export type Buyer = { name: string; phone: string; pincode: string; needed_by: string; gift: boolean; gift_note: string; message: string }
+export type Buyer = { name: string; phone: string; address: string; pincode: string; needed_by: string; gift: boolean; gift_note: string; message: string }
 
 /**
  * Saves an order and holds its pieces, or returns null when someone else got there first.
  * All three inserts run in one transaction and share the same stock check.
  */
-export const placeOrder = async (db: D1Database, s: Settings, bag: Bag, b: Buyer): Promise<string | null> => {
+export const placeOrder = async (db: D1Database, s: Settings, bag: Bag, b: Buyer, account: number | null): Promise<string | null> => {
   const token = crypto.randomUUID().replaceAll('-', '')
   const items = JSON.stringify(bag.lines.filter((l) => l.ok).map((l) => ({ id: l.p.id, qty: l.qty, choice: l.choice, image: l.image })))
   const inStock = `NOT EXISTS (
@@ -74,10 +73,10 @@ export const placeOrder = async (db: D1Database, s: Settings, bag: Bag, b: Buyer
       .bind(items, b.phone, b.name),
     db
       .prepare(
-        `INSERT INTO orders (token, customer_id, name, pincode, needed_by, gift, gift_note, message, subtotal, delivery, hold_until)
-         SELECT ?2, (SELECT id FROM customers WHERE phone = ?3), ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12 WHERE ${inStock}`,
+        `INSERT INTO orders (token, customer_id, name, pincode, needed_by, gift, gift_note, message, subtotal, delivery, hold_until, address, account_id)
+         SELECT ?2, (SELECT id FROM customers WHERE phone = ?3), ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14 WHERE ${inStock}`,
       )
-      .bind(items, token, b.phone, b.name, b.pincode, b.needed_by, b.gift ? 1 : 0, b.gift ? b.gift_note : '', b.message, bag.subtotal, bag.delivery, holdUntil(s.hold_hours)),
+      .bind(items, token, b.phone, b.name, b.pincode, b.needed_by, b.gift ? 1 : 0, b.gift ? b.gift_note : '', b.message, bag.subtotal, bag.delivery, holdUntil(s.hold_hours), b.address, account),
     db
       .prepare(
         `INSERT INTO order_items (order_id, product_id, title, choice, image, price, qty)
@@ -88,16 +87,21 @@ export const placeOrder = async (db: D1Database, s: Settings, bag: Bag, b: Buyer
   ])
   return order.meta.changes ? token : null
 }
-/** How long pieces stay held once the buyer's message has arrived. */
-export const TALKING_HOURS = 48
 export const holdUntil = (hours: number) => iso(Date.now() + hours * 3_600_000)
+/** Once a buyer says they have paid, only Lisha can let the pieces go. */
+export const UNTIL_CHECKED = '9999-12-31T00:00:00Z'
+
+/** An order with what decides its next step: the payment waiting for a check, and where news goes. */
+export const ORDER = `o.*, COALESCE(NULLIF(o.chat, ''), (SELECT a.chat FROM accounts a WHERE a.id = o.account_id), '') AS reach,
+  (SELECT p.ref FROM payments p WHERE p.order_id = o.id AND p.status = 'claimed') AS claim,
+  (SELECT COUNT(*) FROM payments p WHERE p.order_id = o.id AND p.status = 'missing') AS missing`
 
 /** `custom` is null for orders from the bag. */
-type FullOrder = { order: Order; items: OrderItem[]; custom: Custom | null }
-export const getOrder = async (db: D1Database, by: 'id' | 'token', value: string): Promise<FullOrder | null> => {
+export type FullOrder = { order: Order; items: OrderItem[]; custom: Custom | null }
+export const getOrder = async (db: D1Database, by: 'id' | 'token', value: string | number): Promise<FullOrder | null> => {
   const [orders, items, requests] = await db.batch([
-    db.prepare(`SELECT * FROM orders WHERE ${by} = ?`).bind(value),
-    db.prepare(`SELECT i.*, p.kind FROM order_items i LEFT JOIN products p ON p.id = i.product_id WHERE i.order_id = (SELECT id FROM orders WHERE ${by} = ?) ORDER BY i.id`).bind(value),
+    db.prepare(`SELECT ${ORDER} FROM orders o WHERE o.${by} = ?`).bind(value),
+    db.prepare(`SELECT i.*, p.kind, p.days FROM order_items i LEFT JOIN products p ON p.id = i.product_id WHERE i.order_id = (SELECT id FROM orders WHERE ${by} = ?) ORDER BY i.id`).bind(value),
     db.prepare(`SELECT r.*, p.slug AS like_slug FROM requests r LEFT JOIN products p ON p.id = r.like_id AND p.live = 1 WHERE r.order_id = (SELECT id FROM orders WHERE ${by} = ?)`).bind(value),
   ])
   const order = orders.results[0] as Order | undefined
@@ -105,60 +109,106 @@ export const getOrder = async (db: D1Database, by: 'id' | 'token', value: string
   return order ? { order, items: items.results as OrderItem[], custom: custom ? { ...custom, photos: JSON.parse(custom.photos) } : null } : null
 }
 
+/** One line in a list of orders. `custom` is null for orders from the bag. */
+export type Row = Order & Pick<Custom, 'quoted_at' | 'agreed_at' | 'counter' | 'advance'> & { phone: string; what: string; image: string; custom: number | null }
+export const listOrders = async (db: D1Database, where: string, ...bind: (string | number)[]) =>
+  (
+    await db
+      .prepare(
+        `SELECT ${ORDER}, k.phone, r.order_id AS custom, r.quoted_at, r.agreed_at, r.counter, r.advance,
+           (SELECT group_concat(i.title, ', ') FROM order_items i WHERE i.order_id = o.id) AS what,
+           COALESCE((SELECT i.image FROM order_items i WHERE i.order_id = o.id AND i.image != '' LIMIT 1), '') AS image
+         FROM orders o JOIN customers k ON k.id = o.customer_id LEFT JOIN requests r ON r.order_id = o.id WHERE ${where} LIMIT 200`,
+      )
+      .bind(...bind)
+      .all<Row>()
+  ).results
+export const rowStep = (o: Row) => stepOf(o, o.custom ? o : null)
+
 /** Whether pieces are set aside for an order. Pieces made after the order have nothing to hold. */
 export const holdState = ({ order: o, items }: FullOrder) => {
-  if ((o.status !== 'new' && o.status !== 'talking') || !items.some((i) => i.kind && i.kind !== 'made')) return 'none'
+  if (!open(o.status) || !items.some((i) => i.kind && i.kind !== 'made')) return 'none'
   return o.hold_until > iso() ? 'live' : 'ended'
 }
-
-/** What the buyer sends. Plain ASCII where possible: each ₹ costs nine characters of a link's 4,000. */
-export const buyerMessage = ({ order: o, items, custom }: FullOrder, origin: string) => {
-  if (custom) return ideaMessage(o, custom, origin)
-  const rs = (n: number) => `Rs ${n.toLocaleString('en-IN')}`
-  const shown = items.slice(0, 10).map((i) => `${i.qty} x ${i.title.slice(0, 60)}${i.choice && ` (${i.choice})`} - ${rs(i.price * i.qty)}`)
-  if (items.length > 10) shown.push(`and ${items.length - 10} more`)
-  return [
-    `Hi Lisha, this is my order ${code(o.id)}.`,
-    '',
-    ...shown,
-    `Delivery: ${o.delivery ? rs(o.delivery) : 'free'}`,
-    `Total: ${rs(o.total)}`,
-    '',
-    `Name: ${o.name}`,
-    `PIN code: ${o.pincode}`,
-    ...(o.needed_by ? [`Needed by: ${day(o.needed_by)}`] : []),
-    ...(o.gift ? ['This is a gift.'] : []),
-    '',
-    `${origin}/o/${o.token}`,
-  ].join('\n')
+/** Holds the pieces again after the hold ended. Returns false when someone else has them now. */
+export const holdAgain = async (db: D1Database, id: number, hours: number) => {
+  const { meta } = await db
+    .prepare(
+      `UPDATE orders SET hold_until = ?2 WHERE id = ?1 AND status IN ('new', 'talking') AND hold_until <= ?3 AND NOT EXISTS (
+         SELECT 1 FROM order_items i JOIN shelf s ON s.id = i.product_id WHERE i.order_id = ?1 GROUP BY s.id HAVING SUM(i.qty) > s.available)`,
+    )
+    .bind(id, holdUntil(hours), iso())
+    .run()
+  return meta.changes > 0
 }
 
-export const STAGES: { status: Status; admin: string; buyer: string; next?: string }[] = [
-  { status: 'new', admin: 'Waiting for their message', buyer: 'Order saved', next: 'Their message arrived' },
-  { status: 'talking', admin: 'To confirm', buyer: 'Lisha has your order', next: 'Confirm this order' },
-  { status: 'confirmed', admin: 'Confirmed', buyer: 'Confirmed', next: 'Start making or packing' },
-  { status: 'making', admin: 'Making and packing', buyer: 'On my table', next: 'Mark as sent' },
-  { status: 'sent', admin: 'On its way', buyer: 'On its way', next: 'Mark as delivered' },
-  { status: 'delivered', admin: 'Delivered', buyer: 'Delivered' },
+// ---------- Where an order stands ----------
+
+/** Not confirmed yet. */
+export const open = (status: Status) => status === 'new' || status === 'talking'
+
+/** The next thing that has to happen, and what Lisha sees it called. */
+export const STEPS = {
+  price: 'Needs your price',
+  counter: 'They suggest a price',
+  yes: 'Waiting for their yes',
+  pay: 'Waiting for payment',
+  short: 'Part of the money is missing',
+  stuck: 'Paid, but not enough pieces left',
+  check: 'Check this payment',
+  confirmed: 'Confirmed',
+  making: 'Making and packing',
+  rest: 'Waiting for the rest',
+  sent: 'On its way',
+  delivered: 'Delivered',
+  cancelled: 'Cancelled',
+}
+export type Step = keyof typeof STEPS
+
+type Standing = Pick<Order, 'status' | 'claim' | 'paid' | 'total' | 'rest_at'>
+type Offered = Pick<Custom, 'quoted_at' | 'agreed_at' | 'counter' | 'advance'>
+export const stepOf = (o: Standing, c: Offered | null): Step => {
+  if (o.claim !== null) return 'check'
+  if (o.status === 'new' || o.status === 'talking') {
+    if (c && !c.agreed_at) return !c.quoted_at ? 'price' : c.counter ? 'counter' : 'yes'
+    return !o.paid ? 'pay' : dueNow(o, c) ? 'short' : 'stuck'
+  }
+  if ((o.status === 'confirmed' || o.status === 'making') && o.rest_at && o.paid < o.total) return 'rest'
+  return o.status
+}
+/** Steps in which the buyer has something to pay. */
+export const PAYING: Step[] = ['pay', 'short', 'rest']
+
+/** What confirms the order: all of it, or the first payment of a custom piece. */
+const firstPayment = (o: Standing, c: Offered | null) => (c ? Math.min(c.advance || o.total, o.total) : o.total)
+export const dueNow = (o: Standing, c: Offered | null) => Math.max(0, (open(o.status) ? firstPayment(o, c) : o.total) - o.paid)
+/** Money that has to go back to the buyer. */
+export const owed = (o: Pick<Order, 'status' | 'paid' | 'refunded'>) => (o.status === 'cancelled' ? Math.max(0, o.paid - o.refunded) : 0)
+
+/** The road every confirmed order takes. `next` is the button that leads on from there. */
+export const STAGES: { status: Status; buyer: string; next?: string }[] = [
+  { status: 'confirmed', buyer: 'Paid and confirmed', next: 'Start making or packing' },
+  { status: 'making', buyer: 'On my table' },
+  { status: 'sent', buyer: 'On its way', next: 'Mark as delivered' },
+  { status: 'delivered', buyer: 'Delivered' },
 ]
 export const stageIndex = (status: Status) => STAGES.findIndex((x) => x.status === status)
-export const statusName = (status: Status) => STAGES[stageIndex(status)]?.admin ?? 'Cancelled'
 
-/** Where an order can go from here: the next stage first, then cancelling. */
+/** Where an order can go from here. */
 export const moves = (status: Status): Status[] =>
-  status === 'delivered' || status === 'cancelled' ? [] : [STAGES[stageIndex(status) + 1].status, 'cancelled']
+  status === 'delivered' || status === 'cancelled' ? [] : [open(status) ? 'confirmed' : STAGES[stageIndex(status) + 1].status, 'cancelled']
 
 /** From confirmation on, an order's pieces are out of stock. The same rule in SQL and in code. */
 export const SOLD = "status IN ('confirmed', 'making', 'sent', 'delivered')"
-const sold = (status: Status) => stageIndex(status) >= stageIndex('confirmed') // 'cancelled' is -1
+const sold = (status: Status) => stageIndex(status) >= 0
 
 /** Moves an order on, taking its pieces out of stock on confirmation and putting them back on cancellation. */
-export const setStatus = async (db: D1Database, o: Order, to: Status): Promise<'moved' | 'moved_already' | 'stock'> => {
+export const setStatus = async (db: D1Database, o: Pick<Order, 'id' | 'status'>, to: Status): Promise<'moved' | 'moved_already' | 'stock'> => {
   // Every statement checks the old status, so two taps at once move the order only once. The order itself moves last.
   const still = 'EXISTS (SELECT 1 FROM orders WHERE id = ?1 AND status = ?2)'
   const batch = [
-    db.prepare(`INSERT INTO order_events (order_id, text) SELECT ?1, ?3 WHERE ${still}`).bind(o.id, o.status, to === 'cancelled' ? 'Cancelled' : `Moved to: ${statusName(to)}`),
-    db.prepare('UPDATE orders SET status = ?3, hold_until = ?4 WHERE id = ?1 AND status = ?2').bind(o.id, o.status, to, to === 'talking' ? holdUntil(TALKING_HOURS) : o.hold_until),
+    db.prepare(`INSERT INTO order_events (order_id, text) SELECT ?1, ?3 WHERE ${still}`).bind(o.id, o.status, to === 'cancelled' ? 'Cancelled' : `Moved to: ${STEPS[to as Step]}`),
+    db.prepare('UPDATE orders SET status = ?3 WHERE id = ?1 AND status = ?2').bind(o.id, o.status, to),
   ]
   if (sold(to) !== sold(o.status))
     batch.unshift(
@@ -177,47 +227,4 @@ export const setStatus = async (db: D1Database, o: Order, to: Status): Promise<'
     throw e
   }
 }
-
-/** Messages Lisha can copy into the chat. */
-export const replies = ({ order: o, items }: Pick<FullOrder, 'order' | 'items'>, origin: string) => {
-  const first = o.name.split(' ')[0]
-  const due = o.total - o.paid
-  const what = items.length === 1 ? items[0].title : plural(items.length, 'piece')
-  return ([
-    ['Confirm and ask for payment', `Hi ${first}, your order ${code(o.id)} is confirmed: ${what}. The total is ${money(o.total)} including delivery. Please send me the full delivery address. I will share my UPI details here in this chat, and only here.`],
-    ['Payment received', `Thank you ${first}, I have received your payment for ${code(o.id)}. I will send you a photo before it leaves. You can follow it here: ${origin}/o/${o.token}`],
-    ['Ready to send', `${first}, your ${what} is ready and packed.${due > 0 ? ` The balance is ${money(due)}.` : ''}`],
-    ['On its way', `${first}, ${code(o.id)} is on its way.${o.tracking ? ` Tracking: ${o.tracking}` : ''}`],
-  ] as const).map(([name, text]) => ({ name, text }))
-}
-
-// ---------- Optional alerts to Lisha ----------
-
-const bot = (env: Bindings, method: string, body: object) =>
-  fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  })
-
-export const alertLisha = async (env: Bindings, s: Settings, token: string, phone: string, origin: string) => {
-  if (!env.TELEGRAM_BOT_TOKEN || !s.bot_chat) return
-  const { order: o, items, custom } = (await getOrder(env.DB, 'token', token))!
-  const news = !custom
-    ? [`New order ${code(o.id)}, ${money(o.total)}`, ...items.map((i) => `${i.qty} x ${i.title}${i.choice && ` (${i.choice})`}`)]
-    : custom.agreed_at
-      ? [`${o.name} said yes to ${code(o.id)}, ${items[0].title}, ${money(o.total)}`]
-      : [`New custom request ${code(o.id)}, ${MAKES[custom.craft].name}`, custom.idea.slice(0, 600)]
-  const text = [...news, `${o.name}, ${phone}`, 'If their message does not arrive, call them.', `${origin}/admin/orders/${o.id}`].join('\n')
-  const res = await bot(env, 'sendMessage', { chat_id: s.bot_chat, text })
-  if (!res.ok) console.error('Telegram alert failed', res.status, await res.text())
-}
-
-/** Finds the chat in which Lisha sent the bot her private word. */
-export const findChat = async (env: Bindings, word: string) => {
-  const res = await bot(env, 'getUpdates', { allowed_updates: ['message'] })
-  if (!res.ok) return null
-  const { result } = await res.json<{ result: { message?: { text?: string; chat: { id: number } } }[] }>()
-  const hit = result.findLast((u) => u.message?.text?.trim() === word)
-  return hit ? String(hit.message!.chat.id) : null
-}
+export const addEvent = (db: D1Database, id: number, text: string) => db.prepare('INSERT INTO order_events (order_id, text) VALUES (?, ?)').bind(id, text)

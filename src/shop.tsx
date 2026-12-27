@@ -1,14 +1,22 @@
 import { Hono } from 'hono'
 import { raw } from 'hono/html'
-import { IdeaCard, OfferCard, askFor, custom, customWords } from './custom'
+import { googleReady } from './auth'
+import { alertLisha, news as sendNews, startLink } from './bot'
+import { IdeaCard, OfferCard, askFor, custom } from './custom'
 import { Field, Icon, NAME, Page } from './layout'
-import { STAGES, alertLisha, buyerMessage, choices, daysFor, deliveryFor, getOrder, holdState, photoAt, placeOrder, priceBag, readBag, stageIndex } from './orders'
+import { PAYING, STAGES, choices, daysFor, deliveryFor, dueNow, getOrder, holdAgain, holdState, open as notConfirmed, photoAt, placeOrder, priceBag, readBag, stageIndex, stepOf } from './orders'
 import type { Bag, Buyer } from './orders'
-import { CRAFTS, cleanPhone, code, day, fields, isDate, iso, moment, money, plural, small, tgLink, today } from './lib'
-import type { App, Ctx, OrderEvent, Product, Settings } from './lib'
+import { CRAFTS, cleanPhone, day, fields, isDate, isOpen, iso, moment, money, plural, small, tgLink, today } from './lib'
+import type { App, Ctx, Order, OrderEvent, Product, Settings } from './lib'
+import { MAX_MISSING, claimPayment, cleanRef, qrPath, upiLink } from './pay'
+import { words } from './words'
 
 // Drawn once, because a full shelf shows it on every card.
 const PLUS = raw(String(<Icon name="plus" />))
+
+const HEART = raw(String(<Icon name="heart" />))
+/** Kept in the account, or on this phone for people without one. The script shows which ones are saved. */
+const Heart = ({ p }: { p: Product }) => <button class="round heart" data-wish={p.id} aria-pressed="false" aria-label={`Save ${p.title}`}>{HEART}</button>
 
 /** One short, true line about when and how a piece can be had. */
 const shelfLine = (p: Product, s: Settings) => {
@@ -34,10 +42,11 @@ const Card = ({ p, s, eager }: { p: Product; s: Settings; eager?: boolean }) => 
         {PLUS}
       </button>
     )}
+    <Heart p={p} />
   </li>
 )
 
-const Grid = ({ list, s, eager = 0 }: { list: Product[]; s: Settings; eager?: number }) => (
+export const Grid = ({ list, s, eager = 0 }: { list: Product[]; s: Settings; eager?: number }) => (
   <ul class="grid">{list.map((p, i) => <Card p={p} s={s} eager={i < eager} />)}</ul>
 )
 
@@ -84,8 +93,8 @@ const HowItWorks = ({ s }: { s: Settings }) => (
     <h2>How buying from me works</h2>
     <ol>
       <li><b>Fill your bag here.</b> You see the full price with delivery before you order.</li>
-      <li><b>Press Send on Telegram.</b> Your order is already typed out. It comes straight to me{s.telegram && `, @${s.telegram}`}.</li>
-      <li><b>Pay after I confirm.</b> I check your pieces, tell you the date, and share how to pay. {s.reply_text}</li>
+      <li><b>Pay by UPI.</b> Your order page shows my UPI ID and a code to scan. The money comes straight to me.</li>
+      <li><b>I confirm and send it.</b> I check the payment myself and send you the tracking number{s.bot_name && ' on Telegram'}. {s.reply_text}</li>
     </ol>
   </section>
 )
@@ -222,6 +231,7 @@ shop.get('/p/:slug', async (c) => {
         </div>
 
         <div class="about">
+          <Heart p={p} />
           <h1>{p.title}</h1>
           <p class="price">{money(p.price)}</p>
           <p class="line">{shelfLine(p, s)}{can && p.kind !== 'made' && `, leaves me in ${plural(p.days, 'day')}`}</p>
@@ -248,7 +258,7 @@ shop.get('/p/:slug', async (c) => {
           {can && !s.custom_off && <p><a href={askFor(p)}>Want it in another colour or size?</a></p>}
           {can && <ul class="promise">
             <li>{delivery ? `Delivery is ${money(delivery)}, so ${money(p.price + delivery)} in all.` : 'Delivery is free on this piece.'}</li>
-            <li>Pay nothing now. You confirm with me on Telegram{s.telegram && `, @${s.telegram}`}.</li>
+            <li>Pay by UPI, straight to me. If I cannot send it, you get everything back.</li>
           </ul>}
 
           {p.description.split(/\n+/).filter(Boolean).map((t) => <p>{t}</p>)}
@@ -307,14 +317,14 @@ const BagLines = ({ bag }: { bag: Bag }) =>
         <div><dt>Delivery</dt><dd>{bag.delivery ? money(bag.delivery) : 'Free'}</dd></div>
         <div class="total"><dt>Total</dt><dd>{money(bag.total)}</dd></div>
       </dl>
-      {bag.total > 0 && <p class="fine">Leaves me in about {plural(bag.days, 'day')} after I confirm.</p>}
+      {bag.total > 0 && <p class="fine">Leaves me in about {plural(bag.days, 'day')} after your payment.</p>}
     </>
   )
 
 type Errors = Partial<Record<keyof Buyer | 'form', string>>
 const BagPage = ({ c, b, errors = {} }: { c: Ctx; b?: Buyer; errors?: Errors }) => {
   const s = c.get('s')
-  const open = s.telegram && !s.away
+  const me = c.get('me')
   return (
     <Page c={c} title={`Your bag | ${NAME}`} hidden>
       <section class="bag">
@@ -325,8 +335,13 @@ const BagPage = ({ c, b, errors = {} }: { c: Ctx; b?: Buyer; errors?: Errors }) 
           <h2>Where is it going?</h2>
           <p class="trap" aria-hidden="true"><label>Leave this empty <input name="website" tabindex={-1} autocomplete="off" /></label></p>
           <Field name="name" label="Your name" value={b?.name} error={errors.name} autocomplete="name" required maxlength={80} />
-          <Field name="phone" label="Phone number" hint="I only call if your Telegram message does not reach me." value={b?.phone} error={errors.phone} type="tel" inputmode="tel" autocomplete="tel" required maxlength={20} />
-          <Field name="pincode" label="Delivery PIN code" hint="You can send me the full address in our chat." value={b?.pincode} error={errors.pincode} inputmode="numeric" autocomplete="postal-code" pattern="[1-9][0-9]{5}" required maxlength={6} />
+          <Field name="phone" label="Phone number" hint="I only call or write about this order." value={b?.phone} error={errors.phone} type="tel" inputmode="tel" autocomplete="tel" required maxlength={20} />
+          <p class={errors.address ? 'field bad' : 'field'}>
+            <label for="address">Delivery address</label>
+            <textarea id="address" name="address" rows={3} maxlength={400} required autocomplete="street-address" aria-describedby="address-hint">{b?.address}</textarea>
+            <small id="address-hint">{errors.address ?? 'House, street, area, city and state.'}</small>
+          </p>
+          <Field name="pincode" label="PIN code" value={b?.pincode} error={errors.pincode} inputmode="numeric" autocomplete="postal-code" pattern="[1-9][0-9]{5}" required maxlength={6} />
           <Field name="needed_by" label="Need it by a date? (optional)" value={b?.needed_by} error={errors.needed_by} type="date" min={today()} />
           <label class="tick"><input type="checkbox" name="gift" value="1" checked={b?.gift} /> <span>It is a gift. Leave the price out of the parcel.</span></label>
           <p class="field gift">
@@ -338,10 +353,10 @@ const BagPage = ({ c, b, errors = {} }: { c: Ctx; b?: Buyer; errors?: Errors }) 
             <textarea id="message" name="message" rows={2} maxlength={500}>{b?.message}</textarea>
           </p>
           <p class="fine">{s.pay_text}</p>
-          {open ? (
+          {isOpen(s) ? (
             <>
-              <button class="buy wide"><Icon name="send" /> Place order on Telegram</button>
-              <p class="fine">Next you get an order number and a button that opens Telegram with your order typed out. Press Send there and it reaches me. You need the free Telegram app.</p>
+              <button class="buy wide">Place order and pay</button>
+              <p class="fine">I hold ready pieces for {plural(s.hold_hours, 'hour')} while you pay. The next page shows my UPI ID and a code to scan.{!me && googleReady(c.env) && <> You can order without an account, or <a href="/me/google?to=/bag">sign in with Google</a> to keep all your orders together.</>}</p>
             </>
           ) : (
             <p class="alert">{s.away ? s.away_text : 'Ordering is not open yet. Please come back soon.'}</p>
@@ -352,7 +367,14 @@ const BagPage = ({ c, b, errors = {} }: { c: Ctx; b?: Buyer; errors?: Errors }) 
   )
 }
 
-shop.get('/bag', (c) => c.html(<BagPage c={c} />))
+/** Someone who is signed in does not type their address again. */
+const lastBuyer = async (c: Ctx) => {
+  const me = c.get('me')
+  const o = me && (await c.env.DB.prepare(`SELECT o.name, k.phone, o.address, o.pincode FROM orders o JOIN customers k ON k.id = o.customer_id
+    WHERE o.account_id = ? AND o.address != '' ORDER BY o.id DESC`).bind(me.id).first<Pick<Buyer, 'name' | 'phone' | 'address' | 'pincode'>>())
+  return o ? { ...o, needed_by: '', gift: false, gift_note: '', message: '' } : undefined
+}
+shop.get('/bag', async (c) => c.html(<BagPage c={c} b={await lastBuyer(c)} />))
 
 shop.post('/bag/lines', async (c) => {
   return c.html(<BagLines bag={await priceBag(c.env.DB, c.get('s'), readBag(await c.req.text()))} />)
@@ -362,16 +384,17 @@ shop.post('/order', async (c) => {
   const s = c.get('s')
   const f = await fields(c)
   const b: Buyer = {
-    name: f('name', 80), phone: f('phone', 20), pincode: f('pincode', 6), needed_by: f('needed_by', 10),
+    name: f('name', 80), phone: f('phone', 20), address: f('address', 400), pincode: f('pincode', 6), needed_by: f('needed_by', 10),
     gift: f('gift') === '1', gift_note: f('gift_note', 300), message: f('message', 500),
   }
   const again = (errors: Errors, status: 400 | 409 | 429 = 400) => c.html(<BagPage c={c} b={b} errors={errors} />, status)
-  if (!s.telegram || s.away || f('website')) return again({})
+  if (!isOpen(s) || f('website')) return again({})
 
   const phone = cleanPhone(b.phone)
   const errors: Errors = {
     ...(!b.name && { name: 'Please tell me your name.' }),
     ...(!phone && { phone: 'Please check this number. It should have 10 digits.' }),
+    ...(b.address.length < 10 && { address: 'Please write the full address, so the parcel finds you.' }),
     ...(!/^[1-9]\d{5}$/.test(b.pincode) && { pincode: 'A PIN code has 6 digits.' }),
     ...(b.needed_by && !(/^\d{4}-\d\d-\d\d$/.test(b.needed_by) && isDate(b.needed_by) && b.needed_by >= today()) && { needed_by: 'Please choose a date from today onwards.' }),
   }
@@ -383,24 +406,81 @@ shop.post('/order', async (c) => {
   const [waiting, bag] = await Promise.all([
     c.env.DB.prepare(
       `SELECT COUNT(*) AS n FROM orders o JOIN customers k ON k.id = o.customer_id
-       WHERE k.phone = ? AND o.status = 'new' AND o.hold_until > ?`,
+       WHERE k.phone = ? AND o.status = 'new' AND o.paid = 0 AND o.hold_until > ? AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.order_id = o.id AND p.status = 'claimed')`,
     ).bind(phone, iso()).first<number>('n'),
     priceBag(c.env.DB, s, items),
   ])
-  if (waiting! >= 3) return again({ form: 'You already have three orders waiting for your Telegram message. Please send me those first.' }, 429)
+  if (waiting! >= 3) return again({ form: 'You already have three orders waiting for a payment. Please pay for one of those first.' }, 429)
 
   const asked = items.reduce((n, i) => n + i.qty, 0)
   const got = bag.lines.reduce((n, l) => n + (l.ok ? l.qty : 0), 0)
   if (!got) return again({ form: 'There is nothing in your bag that I can send right now.' })
   if (got !== asked) return again({ form: 'Something in your bag has just changed. Please check it and place the order again.' }, 409)
 
-  const token = await placeOrder(c.env.DB, s, bag, { ...b, phone })
+  const token = await placeOrder(c.env.DB, s, bag, { ...b, phone }, c.get('me')?.id ?? null)
   if (!token) return again({ form: 'Someone else has just taken a piece from your bag. Please check it and try again.' }, 409)
-  c.executionCtx.waitUntil(alertLisha(c.env, s, token, phone, new URL(c.req.url).origin))
+  const { origin } = new URL(c.req.url)
+  c.executionCtx.waitUntil(Promise.all([alertLisha(c.env, s, token, 'New order. Nothing paid yet.', origin), sendNews(c.env, s, token, origin)]))
   return c.redirect(`/o/${token}?placed`, 303)
 })
 
 // ---------- Order page ----------
+
+/** What the page says once after a button. */
+const NOTES: Record<string, string> = {
+  changed: 'This price changed or ended while you were reading. Here is where it stands now.',
+  low: 'Please suggest a price that is lower than mine, but more than the delivery charge.',
+  ref: 'That does not look right. The reference number has exactly 12 digits.',
+  used: 'That number was already used for an order. Please check it in your payment app.',
+  stop: 'I could not find several of your payments. Please contact me, and we will sort it out.',
+  taken: 'I am sorry, someone else has taken one of these pieces.',
+  address: 'Please write the full address and a PIN code with 6 digits.',
+  text: 'Your photos did not come through, but the rest did. You can describe them to me, or send a new request.',
+}
+
+const PayCard = ({ o, s, amount }: { o: Order; s: Settings; amount: number }) => {
+  const link = upiLink(s, o, amount)
+  const qr = qrPath(link)
+  return (
+    <section class="receipt pay" aria-label="Pay by UPI">
+      <header><b>{money(amount)}</b><span>{o.code}</span></header>
+      <a class="buy wide" href={link}>Pay with my UPI app</a>
+      <figure>
+        <svg viewBox={`0 0 ${qr.size} ${qr.size}`} role="img" aria-label="UPI code to scan" shape-rendering="crispEdges"><path d={qr.d} /></svg>
+        <figcaption>Or scan this with any UPI app. On this phone, take a screenshot and open it in the app.</figcaption>
+      </figure>
+      <div class="upi">
+        <span>UPI ID<b id="upi">{s.upi_id}</b></span>
+        <button class="quiet" data-copy="#upi"><Icon name="copy" /> Copy</button>
+      </div>
+      {s.upi_name && <p>Your app shows the name <b>{s.upi_name}</b>. If it shows another name, stop and ask me.</p>}
+      {o.missing < MAX_MISSING ? (
+        <form method="post" action={`/o/${o.token}/paid`}>
+          <Field name="ref" label="Paid? Type the 12-digit reference number" hint="Open the payment in your app. It is called UPI reference number, UTR or transaction ID." inputmode="numeric" autocomplete="off" required maxlength={20} />
+          <button class="buy wide">I have paid</button>
+        </form>
+      ) : <p class="alert">{NOTES.stop}</p>}
+      <p class="fine">I never ask for your UPI PIN, and I never ask you to scan a code to receive money.</p>
+    </section>
+  )
+}
+
+/** Custom orders need an address only once there is something to send. The page can be shared, so it never shows the address. */
+const AddressCard = ({ o }: { o: Order }) => {
+  const form = (
+    <form method="post" action={`/o/${o.token}/address`} class="stack">
+      <p class="field">
+        <label for="address">Delivery address</label>
+        <textarea id="address" name="address" rows={3} maxlength={400} required autocomplete="street-address" />
+      </p>
+      <Field name="pincode" label="PIN code" inputmode="numeric" autocomplete="postal-code" pattern="[1-9][0-9]{5}" required maxlength={6} />
+      <button class="quiet">Save the address</button>
+    </form>
+  )
+  return o.address ? (
+    <details><summary>Your address is saved{o.pincode && ` for ${o.pincode}`}. Change it</summary>{form}</details>
+  ) : <section class="handoff"><h2>Where shall I send it?</h2>{form}</section>
+}
 
 shop.get('/o/:token', async (c) => {
   const s = c.get('s')
@@ -411,60 +491,58 @@ shop.get('/o/:token', async (c) => {
   ])
   if (!full) return c.notFound()
   const { order: o, items, custom: idea } = full
+  const step = stepOf(o, idea)
   // Until it is confirmed, a custom order is only a question and an offer.
-  const asking = idea && (o.status === 'new' || o.status === 'talking') ? idea : null
-  const text = buyerMessage(full, new URL(c.req.url).origin)
+  const asking = idea && notConfirmed(o.status) ? idea : null
   const at = stageIndex(o.status)
   const hold = holdState(full)
-  const unsent = o.status === 'new' && !o.buyer_sent
-
-  const [title, lead] = asking ? customWords(o, asking, s) : ({
-    new: o.buyer_sent
-      ? ['Thank you. Now it is my turn.', `I will look for your message and confirm ${code(o.id)} there. ${s.reply_text}`]
-      : ['One step left. Press Send in Telegram.', `Order ${code(o.id)} is saved. I start on it when your message arrives.`],
-    talking: ['I have your order.', `We are sorting out the details in our Telegram chat. ${s.pay_text}`],
-    confirmed: ['Your order is confirmed.', 'It is next on my table.'],
-    making: ['Your order is on my table.', 'I am making it or packing it right now.'],
-    sent: ['Your order is on its way.', o.tracking ? `Tracking: ${o.tracking}` : 'I will share the tracking details in our chat.'],
-    delivered: ['Your order has arrived.', 'I would love to see a photo of it in its new home.'],
-    cancelled: [idea ? 'This request is closed.' : 'This order is cancelled.', 'If that is a surprise, write to me on Telegram.'],
-  } as const)[o.status]
+  const ended = step === 'pay' && hold === 'ended'
+  const over = o.status === 'delivered' || o.status === 'cancelled'
+  const [title, lead] = words(full, s)
+  const note = NOTES[c.req.query('note') ?? '']
+  const fresh = c.req.query('placed') !== undefined || c.req.query('sent') !== undefined
 
   return c.html(
-    <Page c={c} title={`${asking ? 'Your idea' : 'Order'} ${code(o.id)} | ${NAME}`} hidden>
-      <section class="order" data-placed={c.req.query('placed') === undefined ? undefined : '1'} data-sent={c.req.query('sent') && '1'}>
-        {c.req.query('changed') !== undefined && asking && <p class="alert" role="alert">This price changed or ended while you were reading. Here is where it stands now.</p>}
+    <Page c={c} title={`${asking ? 'Your idea' : 'Order'} ${o.code} | ${NAME}`} hidden>
+      <section class="order" data-placed={c.req.query('placed') !== undefined && '1'} data-sent={c.req.query('sent') !== undefined && '1'} data-order={fresh && !o.account_id && o.token}>
+        {note && <p class="alert" role="alert">{note}</p>}
         <h1>{title}</h1>
         <p class="lead">{lead}</p>
-        {c.req.query('sent') === 'text' && <p class="alert" role="alert">Your photos did not come through, but the rest did. Please send me the photos in our Telegram chat.</p>}
-        {asking?.quoted_at && <OfferCard o={o} c={asking} s={s} title={items[0].title} origin={new URL(c.req.url).origin} />}
-
-        {o.status === 'new' && s.telegram && (
-          <div class="handoff">
-            <a class={unsent ? 'buy wide' : 'quiet'} href={tgLink(s.telegram, text)} target="_blank" rel="noopener">
-              <Icon name="send" /> {unsent ? 'Open Telegram and press Send' : 'Open Telegram again'}
-            </a>
-            {unsent && (
-              <form method="post" action={`/o/${o.token}/sent`}>
-                <button class="quiet">I have pressed Send</button>
-              </form>
-            )}
-            <details>
-              <summary>Telegram did not open?</summary>
-              <p>Copy your {asking ? 'message' : 'order'}, find <b>@{s.telegram}</b> in Telegram, and paste it there.</p>
-              <button class="quiet" data-copy="#draft"><Icon name="copy" /> Copy my {asking ? 'message' : 'order'}</button>
-              <pre id="draft">{text}</pre>
-            </details>
-            <p class="fine">I only write from @{s.telegram}. If anyone else asks you to pay for this, it is not me.</p>
-            {asking && <p class="fine">No Telegram? Your idea is safe with me, and I have your phone number.</p>}
+        {step === 'sent' && o.tracking && (
+          <div class="upi">
+            <span>Tracking number<b id="tracking">{o.tracking}</b></span>
+            <button class="quiet" data-copy="#tracking"><Icon name="copy" /> Copy</button>
           </div>
         )}
-        {o.status !== 'new' && !asking && s.telegram && <p><a class="quiet" href={tgLink(s.telegram)} target="_blank" rel="noopener"><Icon name="send" /> Open our chat</a></p>}
+        {step === 'sent' && o.tracking_url && <p><a class="buy" href={o.tracking_url} target="_blank" rel="noopener">Follow my parcel</a></p>}
+        {asking?.quoted_at && <OfferCard o={o} c={asking} title={items[0].title} />}
 
-        {at > 0 && !asking && (
+        {PAYING.includes(step) && !ended && s.upi_id && <PayCard o={o} s={s} amount={dueNow(o, idea)} />}
+        {ended && (
+          <div class="handoff">
+            <form method="post" action={`/o/${o.token}/hold`}><button class="buy wide">Hold them again</button></form>
+            <details>
+              <summary>I have already paid</summary>
+              <form method="post" action={`/o/${o.token}/paid`} class="stack">
+                <Field name="ref" label="12-digit reference number" hint="I look for it in my bank. If your pieces are gone, you get everything back." inputmode="numeric" autocomplete="off" required maxlength={20} />
+                <button class="quiet">Send it to me</button>
+              </form>
+            </details>
+          </div>
+        )}
+
+        {s.bot_name && !over && (o.reach ? <p class="fine">News about this order also reaches you on Telegram.</p> : (
+          <div class="handoff">
+            <a class="quiet" href={startLink(s, o.token)} target="_blank" rel="noopener"><Icon name="send" /> Get news on Telegram</a>
+            <p class="fine">Press START there. The bot sends you {PAYING.includes(step) ? 'the payment details, my confirmation' : 'my answer'} and the tracking number.</p>
+          </div>
+        ))}
+        {idea && (asking ? !!asking.agreed_at : true) && !over && step !== 'sent' && <AddressCard o={o} />}
+
+        {at > 0 && (
           <ol class="stages">
-            {STAGES.slice(1).map((x, i) => (
-              <li class={i + 1 < at ? 'done' : i + 1 === at ? 'now' : ''} aria-current={i + 1 === at ? 'step' : undefined}>{x.buyer}</li>
+            {STAGES.map((x, i) => (
+              <li class={i < at ? 'done' : i === at ? 'now' : ''} aria-current={i === at ? 'step' : undefined}>{x.buyer}</li>
             ))}
           </ol>
         )}
@@ -482,7 +560,7 @@ shop.get('/o/:token', async (c) => {
         )}
 
         {!asking && <section class="receipt" aria-label="Your order">
-          <header><b>{code(o.id)}</b><span>{day(o.created_at)}</span></header>
+          <header><b>{o.code}</b><span>{day(o.created_at)}</span></header>
           <ul>
             {items.map((i) => (
               <li>
@@ -496,31 +574,59 @@ shop.get('/o/:token', async (c) => {
             <div><dt>{o.pincode ? `Delivery to ${o.pincode}` : 'Delivery'}</dt><dd>{o.delivery ? money(o.delivery) : 'Free'}</dd></div>
             <div class="total"><dt>Total</dt><dd>{money(o.total)}</dd></div>
             {o.paid > 0 && <div><dt>Paid so far</dt><dd>{money(o.paid)}</dd></div>}
+            {o.refunded > 0 && <div><dt>Sent back to you</dt><dd>{money(o.refunded)}</dd></div>}
           </dl>
           {o.needed_by && <p>Needed by {day(o.needed_by)}</p>}
           {!!o.gift && <p>A gift, so no price in the parcel.{o.gift_note && <q>{o.gift_note}</q>}</p>}
-          {hold !== 'none' && (
-            <p class="hold">{hold === 'live' ? `Held for you until ${moment(o.hold_until)}.` : 'The hold has ended, so someone else may take these pieces. Message me and I will check.'}</p>
-          )}
         </section>}
         {idea && <IdeaCard o={o} c={idea} />}
-        {asking ? (
-          <div class="keep">
-            <p><b>Save this page.</b> {asking.quoted_at ? 'It always shows where your piece is.' : 'Your price will show up here.'}</p>
-            <button class="quiet" data-copy="#here"><Icon name="copy" /> Copy the link</button>
-            <span class="sr" id="here">{`${new URL(c.req.url).origin}/o/${o.token}`}</span>
-          </div>
-        ) : <p class="fine">Keep this page. It always shows where your order is.</p>}
+        <div class="keep">
+          <p><b>Save this page.</b> It always shows where your order is. Anyone with the link can open it.</p>
+          <button class="quiet" data-copy="#here"><Icon name="copy" /> Copy the link</button>
+          <span class="sr" id="here">{`${new URL(c.req.url).origin}/o/${o.token}`}</span>
+        </div>
+        {s.telegram && <p><a href={tgLink(s.telegram, `Hi Lisha, I have a question about my order ${o.code}.`)} target="_blank" rel="noopener">Ask me about this order</a></p>}
       </section>
     </Page>,
   )
 })
 
-shop.post('/o/:token/sent', async (c) => {
-  await c.env.DB.prepare("UPDATE orders SET buyer_sent = 1 WHERE token = ? AND status = 'new'").bind(c.req.param('token')).run()
-  return c.redirect(`/o/${c.req.param('token')}`, 303)
+shop.post('/o/:token/paid', async (c) => {
+  const token = c.req.param('token')
+  const full = await getOrder(c.env.DB, 'token', token)
+  if (!full) return c.notFound()
+  const { order: o, custom } = full
+  const go = (note = '') => c.redirect(`/o/${token}${note && `?note=${note}`}`, 303)
+  // Tapping twice is fine: the second tap finds the payment already waiting for a check.
+  if (!PAYING.includes(stepOf(o, custom))) return go()
+  const ref = cleanRef((await fields(c))('ref', 40))
+  if (!ref) return go('ref')
+  const due = dueNow(o, custom)
+  const said = await claimPayment(c.env.DB, o.id, ref, due)
+  if (said === 'used' || said === 'stop') return go(said)
+  if (said === 'claimed') {
+    const { origin } = new URL(c.req.url)
+    c.executionCtx.waitUntil(Promise.all([alertLisha(c.env, c.get('s'), token, `Check your bank for ${money(due)}\nReference ${ref}`, origin), sendNews(c.env, c.get('s'), token, origin)]))
+  }
+  return go()
 })
 
+shop.post('/o/:token/hold', async (c) => {
+  const token = c.req.param('token')
+  const full = await getOrder(c.env.DB, 'token', token)
+  if (!full) return c.notFound()
+  const held = holdState(full) !== 'ended' || (await holdAgain(c.env.DB, full.order.id, c.get('s').hold_hours))
+  return c.redirect(`/o/${token}${held ? '' : '?note=taken'}`, 303)
+})
+
+shop.post('/o/:token/address', async (c) => {
+  const token = c.req.param('token')
+  const f = await fields(c)
+  const [address, pincode] = [f('address', 400), f('pincode', 6)]
+  if (address.length < 10 || !/^[1-9]\d{5}$/.test(pincode)) return c.redirect(`/o/${token}?note=address`, 303)
+  await c.env.DB.prepare("UPDATE orders SET address = ?, pincode = ? WHERE token = ? AND status NOT IN ('sent', 'delivered', 'cancelled') AND id IN (SELECT order_id FROM requests)").bind(address, pincode, token).run()
+  return c.redirect(`/o/${token}`, 303)
+})
 export const NotFound = ({ c }: { c: Ctx }) => (
   <Page c={c} title={`Not here | ${NAME}`} hidden>
     <section class="band">

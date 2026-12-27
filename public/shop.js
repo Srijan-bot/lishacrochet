@@ -1,12 +1,15 @@
 // The bag lives in this browser as [{ id, choice, qty }]. Prices always come from the server.
 const $ = (q, root = document) => root.querySelector(q)
-const read = () => {
+const stored = (name) => {
   try {
-    return JSON.parse(localStorage.getItem('bag')) || []
+    const list = JSON.parse(localStorage.getItem(name))
+    return Array.isArray(list) ? list : []
   } catch {
     return []
   }
 }
+const store = (name, list) => localStorage.setItem(name, JSON.stringify(list))
+const read = () => stored('bag')
 const badge = $('[data-count]')
 const showCount = () => {
   const n = read().reduce((sum, i) => sum + i.qty, 0)
@@ -14,7 +17,7 @@ const showCount = () => {
   badge.hidden = !n
 }
 const write = (bag) => {
-  localStorage.setItem('bag', JSON.stringify(bag))
+  store('bag', bag)
   showCount()
 }
 const setQty = (id, choice, change) => {
@@ -24,6 +27,51 @@ const setQty = (id, choice, change) => {
   line.qty = Math.min(10, change(line.qty))
   write(bag.filter((i) => i.qty > 0))
 }
+
+// ---------- Saved pieces and orders ----------
+
+// With an account the server keeps them. Without one, this phone does.
+const mine = document.body.dataset.me ? JSON.parse(document.body.dataset.me) : null
+const wishes = new Set(mine ?? stored('wishes'))
+const showHearts = () => {
+  for (const heart of document.querySelectorAll('[data-wish]')) heart.ariaPressed = String(wishes.has(Number(heart.dataset.wish)))
+}
+const wish = async (id) => {
+  const on = !wishes.has(id)
+  const flip = (to) => {
+    if (to) wishes.add(id)
+    else wishes.delete(id)
+    showHearts()
+  }
+  flip(on)
+  if (!mine) return store('wishes', [...wishes])
+  const res = await fetch(`/me/wish/${id}/${on ? 'on' : 'off'}`, { method: 'POST' }).catch(() => null)
+  if (!res?.ok || res.redirected) flip(!on)
+}
+showHearts()
+
+const fresh = $('[data-order]')?.dataset.order
+if (fresh) store('orders', [fresh, ...stored('orders').filter((t) => t !== fresh)].slice(0, 30))
+
+const sendMine = (path) => fetch(path, { method: 'POST', body: JSON.stringify({ wishes: stored('wishes'), orders: stored('orders') }) })
+if (mine && (stored('wishes').length || stored('orders').length)) {
+  // Just signed in, so what this phone remembers moves into the account.
+  sendMine('/me/bring').then((res) => {
+    if (!res.ok || res.redirected) return
+    localStorage.removeItem('wishes')
+    localStorage.removeItem('orders')
+    if (location.pathname === '/me') location.reload()
+  }, () => {})
+}
+const here = $('[data-here]')
+if (here) {
+  sendMine('/me/here').then(async (res) => {
+    if (!res.ok) throw new Error(res.status)
+    here.innerHTML = await res.text()
+    showHearts()
+  }).catch(() => (here.innerHTML = '<p class="alert">I could not load them. Check your connection and reload the page.</p>'))
+}
+document.addEventListener('submit', (e) => e.target.dataset.confirm && !confirm(e.target.dataset.confirm) && e.preventDefault())
 
 // ---------- Adding ----------
 
@@ -51,6 +99,8 @@ document.addEventListener('click', (e) => {
     setQty(Number(add.dataset.add), '', (n) => n + 1)
     added(add.dataset, '')
   }
+  const heart = e.target.closest('[data-wish]')
+  if (heart) wish(Number(heart.dataset.wish))
   const copy = e.target.closest('[data-copy]')
   if (copy) copyText(copy, $(copy.dataset.copy))
 })
@@ -133,8 +183,9 @@ if (lines) {
   })
   form.addEventListener('submit', () => $('.buy', form).setAttribute('aria-busy', 'true'))
   await refresh()
-  $('.bad input', form)?.focus()
+  $('.bad input, .bad textarea', form)?.focus()
 }
+
 // ---------- Custom order page ----------
 
 const idea = $('#idea')
@@ -143,15 +194,15 @@ if (idea) {
   const { shrink } = await import('./photos.js')
 
   // What they typed stays on this phone until it is sent, so leaving the page loses nothing.
-  try {
-    for (const [name, value] of JSON.parse(localStorage.getItem(DRAFT)) ?? []) {
+  // A draft from the account is a different idea, so the two never mix.
+  const saved = idea.elements.draft
+  if (!saved) {
+    for (const [name, value] of stored(DRAFT)) {
       const field = idea.elements[name]
       if (field && !field.value) field.value = value
     }
-  } catch {
-    localStorage.removeItem(DRAFT)
   }
-  const keep = () => localStorage.setItem(DRAFT, JSON.stringify([...new FormData(idea)].filter(([name, v]) => typeof v === 'string' && v && name !== 'like' && name !== 'website')))
+  const keep = () => saved || store(DRAFT, [...new FormData(idea)].filter(([name, v]) => typeof v === 'string' && v && name !== 'like' && name !== 'website'))
   idea.addEventListener('input', keep)
 
   // Tapping a chosen answer again clears it, because all of these can be skipped.
@@ -167,7 +218,8 @@ if (idea) {
   const box = $('[data-ideas]', idea)
   const status = $('[role=status]', box)
   const max = Number(box.dataset.max)
-  let shots = []
+  // Photos already in the draft carry their address. New ones carry the picture itself.
+  let shots = JSON.parse(box.dataset.kept).map((kept) => ({ kept, url: kept.replace(/\.(\w+)$/, '-s.$1') }))
   box.hidden = false
   const show = () => {
     $('ul', box).replaceChildren(
@@ -175,7 +227,7 @@ if (idea) {
         const li = document.createElement('li')
         const remove = Object.assign(document.createElement('button'), { type: 'button', className: 'round', textContent: '×', ariaLabel: `Remove photo ${i + 1}` })
         remove.onclick = () => {
-          URL.revokeObjectURL(shot.url)
+          if (!shot.kept) URL.revokeObjectURL(shot.url)
           shots = shots.filter((x) => x !== shot)
           show()
         }
@@ -185,6 +237,7 @@ if (idea) {
     )
     $('label', box).hidden = shots.length >= max
   }
+  show()
   $('input', box).addEventListener('change', async (e) => {
     const files = [...e.target.files]
     e.target.value = ''
@@ -204,17 +257,23 @@ if (idea) {
 
   idea.addEventListener('submit', async (e) => {
     e.preventDefault()
-    const button = $('.buy', idea)
+    const button = e.submitter ?? $('.buy', idea)
+    const to = button.getAttribute('formaction') ?? '/custom'
     button.setAttribute('aria-busy', 'true')
     const body = new FormData(idea)
     shots.forEach((shot, i) => {
+      if (shot.kept) return body.append('kept', shot.kept)
       body.append('large', shot.large, `large${i}`)
       body.append('small', shot.small, `small${i}`)
     })
     const sent = $('[data-part=form]')
     try {
-      const res = await fetch('/custom', { method: 'POST', body })
-      if (res.ok && res.redirected) return location.assign(res.url)
+      const res = await fetch(to, { method: 'POST', body })
+      if (res.ok && res.redirected) {
+        // The words leave this phone only once the account really has them.
+        if (!saved && to !== '/custom' && new URL(res.url).searchParams.has('note')) localStorage.removeItem(DRAFT)
+        return location.assign(res.url)
+      }
       // Swap in the parts with messages and leave the photos alone.
       const page = new DOMParser().parseFromString(await res.text(), 'text/html')
       const parts = page.querySelectorAll('[data-part]')
@@ -224,22 +283,18 @@ if (idea) {
       if (wrong) wrong.focus()
       else $('[data-part=form]').scrollIntoView({ block: 'center' })
     } catch {
-      sent.innerHTML = '<p class="alert" role="alert">That did not go through. Nothing is lost. Check your connection and press Send again.</p>'
+      sent.innerHTML = '<p class="alert" role="alert">That did not go through. Nothing is lost. Check your connection and try again.</p>'
       sent.scrollIntoView({ block: 'center' })
     }
     button.removeAttribute('aria-busy')
   })
 }
-if ($('[data-sent]')) {
-  localStorage.removeItem(DRAFT)
-  history.replaceState(null, '', location.pathname)
-}
+if ($('[data-sent]')) localStorage.removeItem(DRAFT)
 
 // Coming back with the browser's Back button must not show an old bag or a stuck button.
 addEventListener('pageshow', (e) => e.persisted && (lines ? location.reload() : showCount()))
 
-if ($('[data-placed]')) {
-  write([])
-  history.replaceState(null, '', location.pathname)
-}
+if ($('[data-placed]')) write([])
+// A message about the last tap should not come back when the page is opened again.
+if (location.search && /^\/(me$|o\/)/.test(location.pathname)) history.replaceState(null, '', location.pathname)
 showCount()

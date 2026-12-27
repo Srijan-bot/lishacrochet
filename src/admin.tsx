@@ -1,12 +1,16 @@
 import { Hono } from 'hono'
 import { raw } from 'hono/html'
 import type { Child } from 'hono/jsx'
-import { pairingWord, requireAdmin, signIn, signOut } from './auth'
-import { CRAFTS, DEFAULTS, cleanHandle, cleanPhone, code, day, fields, isDate, moment, money, plural, saveSettings, slugify, small, tgLink, today } from './lib'
+import { googleReady, googleReturn, pairingWord, requireAdmin, signIn, signOut } from './auth'
+import { connectBot, startLink, tell, tellUpdate } from './bot'
+import { CRAFTS, DEFAULTS, cleanHandle, cleanPhone, cleanUpi, day, fields, isDate, isOpen, moment, money, plural, saveSettings, slugify, small, tgLink, today } from './lib'
 import type { App, Bindings, Craft, Ctx, Custom, Customer, Order, OrderEvent, Product, Settings, Status } from './lib'
-import { SOLD, STAGES, TALKING_HOURS, findChat, getOrder, holdState, holdUntil, moves, replies, setStatus, stageIndex, statusName } from './orders'
+import { PAYING, SOLD, STAGES, STEPS, UNTIL_CHECKED, addEvent, dueNow, getOrder, holdState, holdUntil, listOrders, moves, open as notConfirmed, owed, rowStep, setStatus, stageIndex, stepOf } from './orders'
+import type { FullOrder, Row, Step } from './orders'
+import { missPayment, receivePayment, refundPayment } from './pay'
 import { isPhoto, removePhotos, savePhoto, sizes } from './photos'
-import { CUSTOM_STAGES, MAKES, craftFor, customReplies, customStage, forgetPictures, makeOffer, saveIdea, sayYes, wishes } from './requests'
+import { MAKES, answerPrice, craftFor, forgetPictures, makeOffer, offerEnds, saveIdea, sayYes, wishes } from './requests'
+import { message } from './words'
 
 export const admin = new Hono<App>()
 
@@ -48,19 +52,22 @@ const Page = ({ c, title, at, back, children }: { c: Ctx; title: string; at?: st
 }
 
 const SAID: Record<string, string> = {
-  stock: 'There are not enough of these pieces left to confirm this order. Check the stock first.',
-  moved: 'Moved on. The buyer sees it on their order page.',
+  told: 'Done. The buyer got a message on Telegram.',
+  untold: 'Done. Telegram could not reach this buyer, so please send them the message below.',
+  stock: 'The money is noted, but there are not enough of these pieces left. Correct the stock and press Confirm, or cancel the order and send the money back.',
+  amount: 'Type the amount you see in your bank, in rupees.',
+  ship: 'Not saved. It needs the courier and the tracking number. A link must start with https://',
+  ship_unpaid: 'This order is not fully paid, so it is not marked as sent. Tick the box if you want to send it anyway.',
   moved_already: 'This order had already moved on. Here is where it is now.',
   removed: 'Removed.',
-  offered: 'The price is on their page. Now send them the message below, so they know.',
   offer: 'The price was not saved. It needs a name, a price and a date from today onwards.',
+  check_first: 'First say whether their payment arrived. Then you can do this.',
   offer_late: 'This order is already confirmed or closed, so its price stays as it is.',
-  no_yes: 'They have not said yes to this price yet, so it cannot be confirmed.',
-  agreed: 'Noted. Now ask for the first payment.',
   added: 'Added. Now give it a price.',
-  paired: 'Connected. New orders will reach you on Telegram.',
-  unpaired: 'I could not find your word. Send it to the bot, wait a moment, then try again.',
+  bot: 'The bot is connected. Now open it below and press START, so alerts reach you.',
+  no_bot: 'Telegram did not accept the bot. Check the TELEGRAM_BOT_TOKEN secret and try again. This only works on the live shop.',
   handle: 'Saved, except your Telegram username. It needs 5 or more letters, numbers or underscores, and no spaces.',
+  upi: 'Saved, except your UPI ID. It looks like name@bank, with no spaces.',
   used: 'This piece is part of an order, so it is hidden from the shop instead of deleted.',
 }
 const back = (c: Ctx, path: string, said = 'saved') => c.redirect(`${path}?said=${said}`, 303)
@@ -118,22 +125,9 @@ admin.post('/logout', (c) => {
 
 // ---------- Today ----------
 
-type Row = Order & { phone: string; what: string; image: string; custom: number | null; quoted_at: string; agreed_at: string }
-const listOrders = async (db: D1Database, where: string, ...bind: (string | number)[]) =>
-  (
-    await db
-      .prepare(
-        `SELECT o.*, k.phone, r.order_id AS custom, r.quoted_at, r.agreed_at,
-           (SELECT group_concat(i.title, ', ') FROM order_items i WHERE i.order_id = o.id) AS what,
-           COALESCE((SELECT i.image FROM order_items i WHERE i.order_id = o.id AND i.image != '' LIMIT 1), '') AS image
-         FROM orders o JOIN customers k ON k.id = o.customer_id LEFT JOIN requests r ON r.order_id = o.id WHERE ${where} LIMIT 200`,
-      )
-      .bind(...bind)
-      .all<Row>()
-  ).results
-
-/** A custom order that is not confirmed yet is a question and an offer, with steps of its own. */
-const asking = (status: Status) => status === 'new' || status === 'talking'
+/** The colour of a step's tag: yellow waits for them, pink waits for Lisha. */
+const TONES: Partial<Record<Step, string>> = { price: 'talking', counter: 'talking', check: 'talking', stuck: 'talking', yes: 'new', pay: 'new', short: 'new', rest: 'new' }
+const StepTag = ({ step }: { step: Step }) => <i class={`tag ${TONES[step] ?? step}`}>{STEPS[step]}</i>
 
 const OrderList = ({ list }: { list: Row[] }) => (
   <ul class="rows">
@@ -143,12 +137,13 @@ const OrderList = ({ list }: { list: Row[] }) => (
           <Thumb src={o.image} />
           <span>
             <b>{o.name}</b>
-            <small>{code(o.id)}, {o.what}</small>
+            <small>{o.code}, {o.what}</small>
             <small>
               {o.custom && <i class="tag custom">Custom</i>}
-              <i class={`tag ${o.status}`}>{o.custom && asking(o.status) ? CUSTOM_STAGES[customStage(o)] : statusName(o.status)}</i>
+              <StepTag step={rowStep(o)} />
               {o.needed_by && <i class="tag due">Needed {day(o.needed_by)}</i>}
-              {o.status === 'new' && !!o.buyer_sent && <i class="tag due">Says they sent it</i>}
+              {o.untold && <i class="tag due">Not told yet</i>}
+              {owed(o) > 0 && <i class="tag due">Send back {money(owed(o))}</i>}
             </small>
           </span>
           <span class="end"><b>{o.custom && !o.quoted_at ? 'No price' : money(o.total)}</b><small>{day(o.created_at)}</small></span>
@@ -162,45 +157,51 @@ admin.get('/', async (c) => {
   const s = c.get('s')
   const db = c.env.DB
   const [open, follow, stats, samples] = await Promise.all([
-    listOrders(db, "o.status IN ('new', 'talking', 'confirmed', 'making') ORDER BY o.needed_by = '', o.needed_by, o.id"),
+    listOrders(db, "(o.status IN ('new', 'talking', 'confirmed', 'making') OR o.untold != '' OR (o.status = 'cancelled' AND o.paid > o.refunded) OR EXISTS (SELECT 1 FROM payments p WHERE p.order_id = o.id AND p.status = 'claimed')) ORDER BY o.needed_by = '', o.needed_by, o.id"),
     db.prepare("SELECT * FROM customers WHERE follow_up_on != '' AND follow_up_on <= ? ORDER BY follow_up_on").bind(today()).all<Customer>(),
     db.prepare(
-      `SELECT COUNT(*) AS recent, SUM(status NOT IN ('new', 'cancelled')) AS reached,
+      `SELECT COUNT(*) AS recent, SUM(paid > 0) AS reached,
               (SELECT COALESCE(SUM(total), 0) FROM orders WHERE ${SOLD} AND created_at >= ?) AS month
-       FROM (SELECT status FROM orders WHERE id NOT IN (SELECT order_id FROM requests) ORDER BY id DESC LIMIT 30)`,
+       FROM (SELECT paid FROM orders WHERE id NOT IN (SELECT order_id FROM requests) ORDER BY id DESC LIMIT 30)`,
     ).bind(`${today().slice(0, 7)}-01`).first<{ recent: number; reached: number; month: number }>(),
     db.prepare('SELECT COUNT(*) AS n FROM products WHERE sample = 1').first<number>('n'),
   ])
   const todo = [
-    !s.telegram && 'Add your Telegram username. Ordering stays closed until you do.',
+    !s.upi_id && 'Add your UPI ID. Ordering stays closed until you do.',
+    !s.bot_name && 'Connect your Telegram bot, so buyers get their order news there.',
+    s.bot_name && !s.bot_chat && 'Open your bot from the shop settings and press START, so new orders reach you.',
     !s.about_image && 'Add a photo of yourself or your hands at work. Buyers trust a face.',
     !(s.seller_name && s.seller_contact) && 'Add your name and a contact for questions and complaints.',
     !s.custom_off && !s.custom_crochet && !s.custom_painting && !s.custom_decor && 'Say what a custom piece starts from, so people know before they ask.',
     samples! > 0 && `Replace or remove the ${plural(samples!, 'sample piece')} under Pieces.`,
   ].filter(Boolean)
-  const custom = (stage: keyof typeof CUSTOM_STAGES) => ({ name: CUSTOM_STAGES[stage], hint: '', list: open.filter((o) => o.custom && asking(o.status) && customStage(o) === stage) })
-  const plain = (status: Status, hint = '') => ({ name: statusName(status), hint, list: open.filter((o) => o.status === status && !(o.custom && asking(status))) })
+  const at = (step: Step, hint = '') => ({ name: STEPS[step], hint, list: open.filter((o) => rowStep(o) === step) })
   const groups = [
-    custom('price'),
-    plain('talking'),
-    custom('payment'),
-    plain('new', 'Saved on the website, but not matched to a Telegram message yet. If none arrives, call them.'),
-    plain('confirmed'),
-    plain('making'),
-    custom('yes'),
+    at('check', 'Look for the money in your bank app, then open the order.'),
+    at('price'),
+    at('counter'),
+    at('stuck', 'Correct the stock and confirm the order, or cancel it and send the money back.'),
+    { name: 'Send money back', hint: '', list: open.filter((o) => owed(o) > 0) },
+    { name: 'Tell these buyers', hint: 'Telegram did not reach them. Open the order and send the message yourself.', list: open.filter((o) => o.untold) },
+    at('short'),
+    at('confirmed'),
+    at('making'),
+    at('rest'),
+    at('pay', 'Nothing to do. Their pieces go back on sale by themselves when the time to pay ends.'),
+    at('yes'),
   ].filter((g) => g.list.length)
   return c.html(
     <Page c={c} title="Today" at="Today">
       {todo.length > 0 && (
         <section class="setup">
-          <h2>Before you open the shop</h2>
+          <h2>{isOpen(s) ? 'Make your shop better' : 'Before you open the shop'}</h2>
           <ul>{todo.map((t) => <li>{t}</li>)}</ul>
           <a class="btn" href="/admin/shop">Open shop settings</a>
         </section>
       )}
       <p class="figures">
         <span><b>{money(stats!.month)}</b> confirmed this month</span>
-        {stats!.recent > 0 && <span><b>{stats!.reached} of {stats!.recent}</b> latest orders reached your Telegram</span>}
+        {stats!.recent > 0 && <span><b>{stats!.reached} of {stats!.recent}</b> latest orders were paid</span>}
       </p>
       {follow.results.length > 0 && (
         <section>
@@ -223,25 +224,26 @@ admin.get('/', async (c) => {
     </Page>,
   )
 })
-
 // ---------- Orders ----------
 
 admin.get('/orders', async (c) => {
   const status = c.req.query('status') ?? ''
   const q = (c.req.query('q') ?? '').trim()
   const list = q
-    ? await listOrders(c.env.DB, "(o.name LIKE ?1 OR k.phone LIKE ?1 OR 'LC-' || o.id LIKE ?1) ORDER BY o.id DESC", `%${q}%`)
+    ? await listOrders(c.env.DB, "(o.name LIKE ?1 OR k.phone LIKE ?1 OR o.code LIKE ?1 OR 'LC-' || o.id LIKE ?1) ORDER BY o.id DESC", `%${q}%`)
     : status === 'custom'
       ? await listOrders(c.env.DB, 'r.order_id IS NOT NULL ORDER BY o.id DESC')
+    : status === 'open'
+      ? await listOrders(c.env.DB, "o.status IN ('new', 'talking') ORDER BY o.id DESC")
     : status
       ? await listOrders(c.env.DB, 'o.status = ? ORDER BY o.id DESC', status)
       : await listOrders(c.env.DB, '1 ORDER BY o.id DESC')
   return c.html(
     <Page c={c} title="Orders" at="Orders">
       <a class="btn main" href="/admin/orders/new">Add a custom order</a>
-      <form class="search"><input type="search" name="q" value={q} placeholder="Name, phone or order number" aria-label="Search orders" /><button>Search</button></form>
+      <form class="search"><input type="search" name="q" value={q} placeholder="Name, phone or order code" aria-label="Search orders" /><button>Search</button></form>
       <nav class="chips" aria-label="Filter orders">
-        {[['', 'All'], ['custom', 'Custom'], ...STAGES.map((x) => [x.status, x.admin]), ['cancelled', 'Cancelled']].map(([v, label]) => (
+        {[['', 'All'], ['custom', 'Custom'], ['open', 'Not confirmed'], ...STAGES.map((x) => [x.status, STEPS[x.status as Step]]), ['cancelled', 'Cancelled']].map(([v, label]) => (
           <a href={v ? `/admin/orders?status=${v}` : '/admin/orders'} aria-current={!q && v === status ? 'page' : undefined}>{label}</a>
         ))}
       </nav>
@@ -275,7 +277,7 @@ admin.post('/orders/new', async (c) => {
   const name = f('name', 80)
   const idea = f('idea', 1500)
   if (!phone || !name || !idea) return c.html(<NewCustom c={c} v={(k) => f(k, 1500)} error={phone ? 'A custom order needs a name and what they want.' : 'Please check the phone number. It should have 10 digits.'} />, 400)
-  const token = await saveIdea(c.env.DB, { craft: craftFor(f('craft')) || 'other', idea, name, phone, needed_by: realDate(f('needed_by', 10)), size: '', colours: '', budget: '' }, null)
+  const token = await saveIdea(c.env.DB, { craft: craftFor(f('craft')) || 'other', idea, name, phone, needed_by: realDate(f('needed_by', 10)), size: '', colours: '', budget: '' }, null, null)
   return back(c, `/admin/orders/${(await getOrder(c.env.DB, 'token', token))!.order.id}`, 'added')
 })
 const realDate = (v: string) => (/^\d{4}-\d\d-\d\d$/.test(v) && isDate(v) ? v : '')
@@ -292,8 +294,9 @@ const IdeaPart = ({ o, custom }: { o: Order; custom: Custom }) => (
   </section>
 )
 
+const Fact = ({ name, children }: { name: string; children: Child }) => <div><dt>{name}</dt><dd>{children}</dd></div>
+
 const OfferPart = ({ o, custom, title, s }: { o: Order; custom: Custom; title: string; s: Settings }) => {
-  const stage = customStage(custom)
   const path = `/admin/orders/${o.id}`
   const form = (
     <form method="post" action={`${path}/offer`} class="stack">
@@ -303,49 +306,139 @@ const OfferPart = ({ o, custom, title, s }: { o: Order; custom: Custom; title: s
       <Text name="advance" label="First payment, before you start" value={custom.advance || ''} inputmode="numeric" hint="Leave it empty to ask for half." />
       <Text name="ready_by" label="Ready by" value={custom.ready_by} type="date" min={today()} required hint={o.needed_by ? `They need it by ${day(o.needed_by)}. Leave time for delivery.` : undefined} />
       <Text name="includes" label="Good to know" value={custom.quoted_at ? custom.includes : s.custom_terms} rows={5} maxlength={1000} />
+      <Tick name="final" checked={custom.counter > 0 || !!custom.final} label="This is my last price. They cannot suggest another one." />
       <button class="main">{custom.quoted_at ? 'Save the new price' : 'Give this price'}</button>
     </form>
   )
-  if (stage === 'price') return <section><h2>Your price</h2>{form}</section>
+  if (!custom.quoted_at) return <section><h2>Your price</h2>{form}</section>
   return (
     <section>
+      {custom.counter > 0 && (
+        <div class="samples">
+          <h2>They suggest {money(custom.counter)}</h2>
+          {custom.counter_note && <p class="pre">{custom.counter_note}</p>}
+          <p class="hint">Your price is {money(o.total)}. Both include delivery.</p>
+          <div class="actions">
+            {[['take', `Agree to ${money(custom.counter)}`], ['keep', `Keep ${money(o.total)} as my last price`]].map(([answer, label]) => (
+              <form method="post" action={`${path}/price`}><input type="hidden" name="seen" value={custom.quoted_at} /><input type="hidden" name="answer" value={answer} /><button class={answer === 'take' ? 'main' : ''}>{label}</button></form>
+            ))}
+          </div>
+        </div>
+      )}
       <h2>Your price</h2>
       <dl class="facts">
-        <div><dt>{title}</dt><dd>{money(o.subtotal)}</dd></div>
-        <div><dt>Delivery</dt><dd>{money(o.delivery)}</dd></div>
-        <div><dt>Total</dt><dd><b>{money(o.total)}</b></dd></div>
-        <div><dt>First payment</dt><dd><b>{money(custom.advance)}</b></dd></div>
-        <div><dt>Ready by</dt><dd>{day(custom.ready_by)}</dd></div>
+        <Fact name={title}>{money(o.subtotal)}</Fact>
+        <Fact name="Delivery">{money(o.delivery)}</Fact>
+        <Fact name="Total"><b>{money(o.total)}</b></Fact>
+        <Fact name="First payment"><b>{money(custom.advance)}</b></Fact>
+        <Fact name="Ready by">{day(custom.ready_by)}</Fact>
+        {!custom.agreed_at && <Fact name="Good until">{day(offerEnds(custom))}</Fact>}
       </dl>
-      {stage === 'yes' && (
-        <form method="post" action={`${path}/yes`}><input type="hidden" name="seen" value={custom.quoted_at} /><button class="btn">They said yes in our chat</button></form>
+      {!custom.agreed_at && (
+        <form method="post" action={`${path}/yes`}><input type="hidden" name="seen" value={custom.quoted_at} /><button class="btn">They said yes to me directly</button></form>
       )}
-      <details><summary>Change the price</summary>{stage === 'payment' && <p class="hint">They said yes to this price. If you change it, they have to say yes again.</p>}{form}</details>
+      <details><summary>Change the price</summary>{custom.agreed_at && <p class="hint">They said yes to this price. If you change it, they have to say yes again.</p>}{form}</details>
     </section>
   )
+}
+
+/** Money coming in. The buyer's reference number is only a claim, so Lisha types what she sees in her bank. */
+const MoneyPart = ({ full }: { full: FullOrder }) => {
+  const { order: o, custom } = full
+  const step = stepOf(o, custom)
+  const due = dueNow(o, custom)
+  const path = `/admin/orders/${o.id}`
+  if (step !== 'check' && !PAYING.includes(step)) return null
+  const form = (
+    <form method="post" action={`${path}/money`} class="stack">
+      <input type="hidden" name="seen" value={o.paid} />
+      <Text name="amount" label="Amount you see in your bank, in rupees" inputmode="numeric" autocomplete="off" required hint={`They have to pay ${money(due)} now.`} />
+      <button class="main">The money is here</button>
+    </form>
+  )
+  if (step !== 'check') return <section><details open={step === 'short'}><summary>Has the money arrived?</summary>{form}</details></section>
+  return (
+    <section class="setup">
+      <h2>Check your bank for {money(due)}</h2>
+      <p>They say they paid. Look for this reference number in your bank or UPI app, not in a screenshot.</p>
+      <p class="ref" id="ref">{o.claim}</p>
+      {form}
+      <form method="post" action={`${path}/missing`} data-confirm="Tell the buyer that you cannot find this payment?">
+        <input type="hidden" name="ref" value={o.claim ?? ''} /><button class="btn">I cannot find it</button>
+      </form>
+    </section>
+  )
+}
+
+const COURIERS = ['India Post', 'Delhivery', 'DTDC', 'Blue Dart', 'Ekart', 'Xpressbees', 'Shadowfax']
+const ShipPart = ({ o }: { o: Order }) => {
+  if (o.claim || (o.status !== 'confirmed' && o.status !== 'making' && o.status !== 'sent')) return null
+  const left = Math.max(0, o.total - o.paid)
+  const form = (
+    <form method="post" action={`/admin/orders/${o.id}/ship`} class="stack">
+      <Text name="courier" label="Courier" value={o.courier} list="couriers" autocomplete="off" required maxlength={40} />
+      <datalist id="couriers">{COURIERS.map((x) => <option value={x} />)}</datalist>
+      <Text name="tracking" label="Tracking number (AWB)" value={o.tracking} autocomplete="off" required maxlength={40} />
+      <Text name="tracking_url" label="Link to follow the parcel (optional)" value={o.tracking_url} type="url" placeholder="https://" maxlength={300} />
+      {left > 0 && o.status !== 'sent' && <Tick name="unpaid" label={`Send it although ${money(left)} is not paid`} />}
+      <button class="main">{o.status === 'sent' ? 'Save and tell the buyer' : 'It is on its way. Tell the buyer'}</button>
+    </form>
+  )
+  return o.status === 'sent' ? <section><details><summary>Correct the tracking number</summary>{form}</details></section> : <section><h2>Send it</h2>{form}</section>
 }
 
 const orderFor = async (c: Ctx) => getOrder(c.env.DB, 'id', c.req.param('id')!)
 
 admin.get('/orders/:id', async (c) => {
+  const s = c.get('s')
   const full = await orderFor(c)
   if (!full) return c.notFound()
   const { order: o, items, custom } = full
-  const stage = custom && asking(o.status) ? customStage(custom) : null
+  const step = stepOf(o, custom)
+  const early = custom && notConfirmed(o.status)
   const [k, events] = await Promise.all([
     c.env.DB.prepare('SELECT * FROM customers WHERE id = ?').bind(o.customer_id).first<Customer>(),
     c.env.DB.prepare('SELECT * FROM order_events WHERE order_id = ? ORDER BY id DESC').bind(o.id).all<OrderEvent>(),
   ])
   const [next, cancel] = moves(o.status)
+  // Confirming normally happens with the payment. The button is for when the money was there but the pieces were not.
+  const button = notConfirmed(o.status) ? (step === 'stuck' ? 'Confirm the order' : '') : STAGES[stageIndex(o.status)]?.next
   const hold = holdState(full)
   const path = `/admin/orders/${o.id}`
-  const origin = new URL(c.req.url).origin
-  // The first general reply asks a new order for payment, which a custom order has behind it.
-  const texts = custom && stage ? customReplies(o, custom, items[0].title, origin) : replies(full, origin).slice(custom ? 1 : 0)
+  const text = message(full, s, new URL(c.req.url).origin)
+  const address = o.address || k!.address
+  const back = owed(o)
   return c.html(
-    <Page c={c} title={`${code(o.id)}, ${o.name}`} at="Orders" back="/admin/orders">
-      <p>{custom && <i class="tag custom">Custom</i>} <i class={`tag ${o.status}`}>{stage ? CUSTOM_STAGES[stage] : statusName(o.status)}</i> {o.needed_by && <i class="tag due">Needed by {day(o.needed_by)}</i>}</p>
-      {hold !== 'none' && <p class="hint">{hold === 'live' ? `Held until ${moment(o.hold_until)}` : 'The hold has ended, so others can buy these pieces'}</p>}
+    <Page c={c} title={`${o.code}, ${o.name}`} at="Orders" back="/admin/orders">
+      <p>{custom && <i class="tag custom">Custom</i>} <StepTag step={step} /> {o.needed_by && <i class="tag due">Needed by {day(o.needed_by)}</i>}</p>
+      {hold !== 'none' && <p class="hint">{hold === 'ended' ? 'The hold has ended, so others can buy these pieces' : o.hold_until === UNTIL_CHECKED ? 'Held until you decide' : `Held until ${moment(o.hold_until)}`}</p>}
+
+      <MoneyPart full={full} />
+      {back > 0 && (
+        <section class="setup">
+          <h2>Send {money(back)} back</h2>
+          <p>Send it from your UPI app to the account it came from. Then note it here, and the buyer gets a message.</p>
+          <form method="post" action={`${path}/refund`} class="stack">
+            <input type="hidden" name="seen" value={o.refunded} />
+            <Text name="amount" label="Amount you sent back, in rupees" value={back} inputmode="numeric" required />
+            <Text name="ref" label="Reference number (optional)" maxlength={40} autocomplete="off" />
+            <button class="main">I have sent it back</button>
+          </form>
+        </section>
+      )}
+
+      <section class={o.untold ? 'setup' : ''}>
+        <details open={!!o.untold}>
+          <summary>{o.untold ? 'Tell the buyer. Telegram did not reach them' : 'The latest message for the buyer'}</summary>
+          <p id="news" class="pre">{text}</p>
+          <div class="actions">
+            <a class="btn" href={`https://wa.me/${k!.phone.slice(1)}?text=${encodeURIComponent(text)}`} target="_blank" rel="noopener">WhatsApp</a>
+            <a class="btn" href={`sms:${k!.phone}?&body=${encodeURIComponent(text)}`}>SMS</a>
+            <button type="button" data-copy="#news">Copy</button>
+            {o.untold && <form method="post" action={`${path}/told`}><button>I told them</button></form>}
+          </div>
+        </details>
+      </section>
       <div class="actions">
         <a class="btn" href={tgLink(k!.telegram || k!.phone)} target="_blank" rel="noopener">Open Telegram</a>
         <a class="btn" href={`tel:${k!.phone}`}>Call {k!.phone}</a>
@@ -353,10 +446,10 @@ admin.get('/orders/:id', async (c) => {
       </div>
 
       {custom && <IdeaPart o={o} custom={custom} />}
-      {custom && stage && <OfferPart o={o} custom={custom} title={items[0].title} s={c.get('s')} />}
+      {early && !o.paid && !o.claim && <OfferPart o={o} custom={custom} title={items[0].title} s={s} />}
 
-      {!stage && <section>
-        <ul class="rows">
+      <section>
+        {!early && <ul class="rows">
           {items.map((i) => (
             <li><div>
               <Thumb src={i.image} />
@@ -364,50 +457,44 @@ admin.get('/orders/:id', async (c) => {
               <span class="end"><b>{money(i.price * i.qty)}</b></span>
             </div></li>
           ))}
-        </ul>
+        </ul>}
         <dl class="facts">
-          <div><dt>{o.pincode ? `Delivery to ${o.pincode}` : 'Delivery'}</dt><dd>{money(o.delivery)}</dd></div>
-          <div><dt>Total</dt><dd><b>{money(o.total)}</b></dd></div>
-          <div><dt>Still to pay</dt><dd><b>{money(Math.max(0, o.total - o.paid))}</b></dd></div>
-          {custom?.ready_by && <div><dt>Ready by</dt><dd>{day(custom.ready_by)}</dd></div>}
-          {k!.address && <div><dt>Address</dt><dd class="pre">{k!.address}</dd></div>}
-          {!!o.gift && <div><dt>Gift</dt><dd>No price in the parcel</dd></div>}
+          {!early && <>
+            <Fact name={o.pincode ? `Delivery to ${o.pincode}` : 'Delivery'}>{money(o.delivery)}</Fact>
+            <Fact name="Total"><b>{money(o.total)}</b></Fact>
+          </>}
+          {o.paid > 0 && <Fact name="Paid">{money(o.paid)}</Fact>}
+          {o.refunded > 0 && <Fact name="Sent back">{money(o.refunded)}</Fact>}
+          {!early && o.status !== 'cancelled' && <Fact name="Still to pay"><b>{money(Math.max(0, o.total - o.paid))}</b></Fact>}
+          {!early && custom?.ready_by && <Fact name="Ready by">{day(custom.ready_by)}</Fact>}
+          {address ? <div><dt>Address</dt><dd class="pre">{`${address}\n${o.pincode}`}</dd></div> : step !== 'price' && <Fact name="Address">Not given yet</Fact>}
+          {o.tracking && <Fact name={o.courier || 'Tracking'}>{o.tracking}</Fact>}
+          {!!o.gift && <Fact name="Gift">No price in the parcel</Fact>}
           {o.gift_note && <div><dt>Card says</dt><dd class="pre">{o.gift_note}</dd></div>}
           {o.message && <div><dt>Their message</dt><dd class="pre">{o.message}</dd></div>}
         </dl>
-      </section>}
-
-      <section>
-        <h2>Replies you can copy</h2>
-        {texts.map(({ name, text }, i) => (
-          <details open={i === 0 && !!custom?.quoted_at && !!stage}>
-            <summary>{name}</summary>
-            <p id={`r${i}`}>{text}</p>
-            <div class="actions">
-              <button type="button" data-copy={`#r${i}`}>Copy</button>
-              {stage && <a class="btn" href={tgLink(k!.telegram || k!.phone, text)} target="_blank" rel="noopener">Telegram</a>}
-              {stage && <a class="btn" href={`sms:${k!.phone}?&body=${encodeURIComponent(text)}`}>SMS</a>}
-            </div>
-          </details>
-        ))}
+        {custom && !o.rest_at && o.paid < o.total && (o.status === 'confirmed' || o.status === 'making') && (
+          <form method="post" action={`${path}/rest`}><button class="btn main">It is ready. Ask for the other {money(o.total - o.paid)}</button></form>
+        )}
+        <details>
+          <summary>Correct a mistake</summary>
+          <form method="post" action={`${path}/edit`} class="stack">
+            <Text name="paid" label="Paid so far" value={o.paid} inputmode="numeric" hint="This only changes the number. It does not confirm the order or tell the buyer." />
+            {!custom && <Text name="delivery" label="Delivery charge" value={o.delivery} inputmode="numeric" />}
+            <Text name="address" label="Delivery address" value={o.address} rows={3} maxlength={400} />
+            <Text name="pincode" label="PIN code" value={o.pincode} inputmode="numeric" maxlength={6} />
+            <button>Save</button>
+          </form>
+        </details>
       </section>
-
-      {!stage && <section>
-        <h2>Payment and delivery</h2>
-        <form method="post" action={`${path}/edit`} class="stack">
-          <Text name="paid" label="Paid so far" value={o.paid} inputmode="numeric" />
-          {!custom && <Text name="delivery" label="Delivery charge" value={o.delivery} inputmode="numeric" />}
-          <Text name="tracking" label="Courier and tracking number" value={o.tracking} />
-          <button>Save</button>
-        </form>
-      </section>}
+      <ShipPart o={o} />
 
       <section>
         <h2>Add an update</h2>
         <form method="post" action={`${path}/note`} class="stack">
           <Text name="text" label="What happened?" rows={2} required maxlength={500} />
           <Photos name="image" max={1} label="Add a photo" value={[]} />
-          <Tick name="shared" label="Show this on the buyer's order page" />
+          <Tick name="shared" label="Show this to the buyer" />
           <button>Add update</button>
         </form>
         <ul class="log">
@@ -419,44 +506,109 @@ admin.get('/orders/:id', async (c) => {
       </section>
 
       <div class="actions">
-        {hold !== 'none' && <form method="post" action={`${path}/hold`}><button class="btn">Hold for {TALKING_HOURS} more hours</button></form>}
+        {hold !== 'none' && o.hold_until !== UNTIL_CHECKED && <form method="post" action={`${path}/hold`}><button class="btn">Hold for {MORE_HOURS} more hours</button></form>}
         <a class="btn" href={`/o/${o.token}`} target="_blank">See the buyer's page</a>
-        {cancel && (
-          <form method="post" action={`${path}/status`} data-confirm={custom ? `Close this ${stage ? 'request' : 'order'}? Their photos are deleted, and this cannot be undone.` : 'Cancel this order? Its pieces go back on sale.'}>
+        {cancel && step !== 'check' && (
+          <form method="post" action={`${path}/status`} data-confirm={custom ? `Close this ${early ? 'request' : 'order'}? Their photos are deleted, and this cannot be undone.` : 'Cancel this order? Its pieces go back on sale.'}>
             <input type="hidden" name="from" value={o.status} /><input type="hidden" name="to" value={cancel} />
-            <button class="btn danger">{stage ? 'Close request' : 'Cancel order'}</button>
+            <button class="btn danger">{early ? 'I cannot make this. Close it' : 'Cancel order'}</button>
           </form>
         )}
       </div>
 
-      {next && (!stage || stage === 'payment') && (
+      {next && button && (
         <form class="next" method="post" action={`${path}/status`}>
           <input type="hidden" name="from" value={o.status} />
           <input type="hidden" name="to" value={next} />
-          <button>{stage ? 'The first payment is here. Confirm' : STAGES[stageIndex(o.status)].next}</button>
+          <button>{button}</button>
         </form>
       )}
     </Page>,
   )
 })
 
+const MORE_HOURS = 48
+/** Ends an action: the buyer hears about it, and Lisha sees whether they did. */
+const told = async (c: Ctx, id: number) => back(c, `/admin/orders/${id}`, (await tell(c.env, c.get('s'), id, new URL(c.req.url).origin)) ? 'told' : 'untold')
+const whole = (v: string) => Math.max(0, Math.round(Number(v.replace(/[^\d.]/g, '')) || 0))
+
+admin.post('/orders/:id/money', async (c) => {
+  const full = await orderFor(c)
+  if (!full) return c.notFound()
+  const { order: o, custom } = full
+  const f = await fields(c)
+  const path = `/admin/orders/${o.id}`
+  const amount = whole(f('amount'))
+  if (!amount) return back(c, path, 'amount')
+  const step = stepOf(o, custom)
+  // A page left open must not count the same money twice.
+  if (f('seen') !== String(o.paid) || (step !== 'check' && !PAYING.includes(step)) || !(await receivePayment(c.env.DB, o, amount))) return back(c, path, 'moved_already')
+  const now = (await orderFor(c))!
+  if (stepOf(now.order, now.custom) === 'stuck' && (await setStatus(c.env.DB, now.order, 'confirmed')) === 'stock') return back(c, path, 'stock')
+  return told(c, o.id)
+})
+admin.post('/orders/:id/missing', async (c) => {
+  const full = await orderFor(c)
+  if (!full) return c.notFound()
+  const { order: o } = full
+  if (!o.claim || (await fields(c))('ref') !== o.claim || !(await missPayment(c.env.DB, o, c.get('s').hold_hours))) return back(c, `/admin/orders/${o.id}`, 'moved_already')
+  return told(c, o.id)
+})
+admin.post('/orders/:id/refund', async (c) => {
+  const full = await orderFor(c)
+  if (!full) return c.notFound()
+  const { order: o } = full
+  const f = await fields(c)
+  const amount = whole(f('amount'))
+  const path = `/admin/orders/${o.id}`
+  if (!amount) return back(c, path, 'amount')
+  if (!owed(o) || f('seen') !== String(o.refunded) || !(await refundPayment(c.env.DB, o, amount, f('ref', 40)))) return back(c, path, 'moved_already')
+  return told(c, o.id)
+})
+admin.post('/orders/:id/rest', async (c) => {
+  const { meta } = await c.env.DB.prepare("UPDATE orders SET rest_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ? AND rest_at = '' AND status IN ('confirmed', 'making') AND paid < total").bind(c.req.param('id')).run()
+  return meta.changes ? told(c, Number(c.req.param('id'))) : back(c, `/admin/orders/${c.req.param('id')}`, 'moved_already')
+})
+admin.post('/orders/:id/ship', async (c) => {
+  const full = await orderFor(c)
+  if (!full) return c.notFound()
+  const { order: o } = full
+  const f = await fields(c)
+  const path = `/admin/orders/${o.id}`
+  const [courier, tracking, url] = [f('courier', 40), f('tracking', 40), f('tracking_url', 300)]
+  if (!courier || !tracking || (url && !/^https:\/\/[^\s"<>]+$/.test(url))) return back(c, path, 'ship')
+  if (o.status !== 'confirmed' && o.status !== 'making' && o.status !== 'sent') return back(c, path, 'moved_already')
+  if (o.claim) return back(c, path, 'check_first')
+  if (o.status !== 'sent' && o.paid < o.total && !f('unpaid')) return back(c, path, 'ship_unpaid')
+  await c.env.DB.batch([
+    c.env.DB.prepare('UPDATE orders SET courier = ?, tracking = ?, tracking_url = ? WHERE id = ?').bind(courier, tracking, url, o.id),
+    addEvent(c.env.DB, o.id, `${courier}, tracking number ${tracking}`),
+  ])
+  if (o.status !== 'sent' && (await setStatus(c.env.DB, o, 'sent')) !== 'moved') return back(c, path, 'moved_already')
+  return told(c, o.id)
+})
+admin.post('/orders/:id/told', async (c) => {
+  await c.env.DB.prepare("UPDATE orders SET untold = '' WHERE id = ?").bind(c.req.param('id')).run()
+  return back(c, `/admin/orders/${c.req.param('id')}`)
+})
+
 admin.post('/orders/:id/status', async (c) => {
   const full = await orderFor(c)
   if (!full) return c.notFound()
+  const { order: o, custom } = full
   const f = await fields(c)
-  const path = `/admin/orders/${full.order.id}`
+  const path = `/admin/orders/${o.id}`
   const to = f('to') as Status
   // A page left open must not move the order twice.
-  if (f('from') !== full.order.status) return back(c, path, 'moved_already')
-  if (!moves(full.order.status).includes(to)) return c.text('That step is not possible.', 400)
-  const { custom } = full
-  if (custom && to === 'confirmed' && customStage(custom) !== 'payment') return back(c, path, 'no_yes')
-  const said = await setStatus(c.env.DB, full.order, to)
-  if (custom && said === 'moved') {
-    if (to === 'confirmed') await c.env.DB.prepare('UPDATE orders SET paid = MAX(paid, ?) WHERE id = ?').bind(custom.advance, full.order.id).run()
-    if (to === 'cancelled') await forgetPictures(c.env, custom)
-  }
-  return back(c, path, said)
+  if (f('from') !== o.status) return back(c, path, 'moved_already')
+  const step = stepOf(o, custom)
+  if (step === 'check') return back(c, path, 'check_first')
+  // Sending needs a tracking number, and confirming needs the money.
+  if (to === 'sent' || (to === 'confirmed' && step !== 'stuck') || !moves(o.status).includes(to)) return c.text('That step is not possible.', 400)
+  const said = await setStatus(c.env.DB, o, to)
+  if (said !== 'moved') return back(c, path, said)
+  if (custom && to === 'cancelled') await forgetPictures(c.env, custom)
+  return told(c, o.id)
 })
 admin.post('/orders/:id/offer', async (c) => {
   const full = await orderFor(c)
@@ -468,33 +620,41 @@ admin.post('/orders/:id/offer', async (c) => {
   const ready_by = realDate(f('ready_by', 10))
   if (!title || price < 1 || ready_by < today()) return back(c, path, 'offer')
   const [moved] = await makeOffer(c.env.DB, full.order.id, {
-    title, price, delivery, ready_by, includes: f('includes', 1000), advance: whole(f('advance')) || Math.ceil((price + delivery) / 2),
+    title, price, delivery, ready_by, includes: f('includes', 1000), advance: whole(f('advance')) || Math.ceil((price + delivery) / 2), final: !!f('final'),
   })
-  return back(c, path, moved.meta.changes ? 'offered' : 'offer_late')
+  return moved.meta.changes ? told(c, full.order.id) : back(c, path, 'offer_late')
+})
+admin.post('/orders/:id/price', async (c) => {
+  const full = await orderFor(c)
+  if (!full?.custom) return c.notFound()
+  const f = await fields(c)
+  const done = f('seen', 40) === full.custom.quoted_at && (await answerPrice(c.env.DB, full.order, full.custom, f('answer') === 'take'))
+  return done ? told(c, full.order.id) : back(c, `/admin/orders/${full.order.id}`, 'moved_already')
 })
 admin.post('/orders/:id/yes', async (c) => {
   const f = await fields(c)
   const id = Number(c.req.param('id'))
-  return back(c, `/admin/orders/${id}`, (await sayYes(c.env.DB, id, f('seen', 40), 'They said yes in the chat')) ? 'agreed' : 'moved_already')
+  return (await sayYes(c.env.DB, id, f('seen', 40), 'They said yes to you directly')) ? told(c, id) : back(c, `/admin/orders/${id}`, 'moved_already')
 })
 admin.post('/orders/:id/hold', async (c) => {
-  await c.env.DB.prepare("UPDATE orders SET hold_until = ? WHERE id = ? AND status IN ('new', 'talking')").bind(holdUntil(TALKING_HOURS), c.req.param('id')).run()
+  await c.env.DB.prepare("UPDATE orders SET hold_until = ? WHERE id = ? AND status IN ('new', 'talking') AND hold_until < ?").bind(holdUntil(MORE_HOURS), c.req.param('id'), UNTIL_CHECKED).run()
   return back(c, `/admin/orders/${c.req.param('id')}`)
 })
-const whole = (v: string) => Math.max(0, Math.round(Number(v.replace(/[^\d.]/g, '')) || 0))
 admin.post('/orders/:id/edit', async (c) => {
   const f = await fields(c)
-  await c.env.DB.prepare('UPDATE orders SET paid = ?, delivery = CASE WHEN id IN (SELECT order_id FROM requests) THEN delivery ELSE ? END, tracking = ? WHERE id = ?')
-    .bind(whole(f('paid')), whole(f('delivery')), f('tracking'), c.req.param('id')).run()
+  await c.env.DB.prepare('UPDATE orders SET paid = ?, delivery = CASE WHEN id IN (SELECT order_id FROM requests) THEN delivery ELSE ? END, address = ?, pincode = ? WHERE id = ?')
+    .bind(whole(f('paid')), whole(f('delivery')), f('address', 400), f('pincode', 6), c.req.param('id')).run()
   return back(c, `/admin/orders/${c.req.param('id')}`)
 })
 admin.post('/orders/:id/note', async (c) => {
   const f = await fields(c)
+  const id = Number(c.req.param('id'))
+  const shared = f('shared') === '1'
   await c.env.DB.prepare('INSERT INTO order_events (order_id, text, image, shared) VALUES (?, ?, ?, ?)')
-    .bind(c.req.param('id'), f('text', 500), pictures(f('image', 2000))[0] ?? '', f('shared') === '1' ? 1 : 0).run()
-  return back(c, `/admin/orders/${c.req.param('id')}`)
+    .bind(id, f('text', 500), pictures(f('image', 2000))[0] ?? '', shared ? 1 : 0).run()
+  if (shared) c.executionCtx.waitUntil(tellUpdate(c.env, id, f('text', 500), new URL(c.req.url).origin))
+  return back(c, `/admin/orders/${id}`)
 })
-
 // ---------- Photos ----------
 
 /** The browser resizes each photo, uploads it, and keeps the list in a hidden field. */
@@ -549,7 +709,7 @@ const SHOW: Record<string, { name: string; where: string }> = {
 admin.get('/pieces', async (c) => {
   const show = c.req.query('show') ?? ''
   const [{ results }, samples] = await Promise.all([
-    c.env.DB.prepare(`SELECT * FROM shelf WHERE ${SHOW[show]?.where ?? '1'} ORDER BY id DESC`).all<Product>(),
+    c.env.DB.prepare(`SELECT *, (SELECT COUNT(*) FROM wishes w WHERE w.product_id = shelf.id) AS hearts FROM shelf WHERE ${SHOW[show]?.where ?? '1'} ORDER BY id DESC`).all<Product & { hearts: number }>(),
     c.env.DB.prepare('SELECT 1 FROM products WHERE sample = 1 LIMIT 1').first(),
   ])
   return c.html(
@@ -571,7 +731,7 @@ admin.get('/pieces', async (c) => {
             <span>
               <b>{p.title}</b>
               <small>{p.kind === 'made' ? KINDS.made : p.stock === 0 ? 'Sold' : p.available < p.stock ? `${p.stock} here, ${p.stock - p.available} on hold` : `${p.stock} here`}</small>
-              <small>{!p.live && <i class="tag">Hidden</i>}{!!p.featured && <i class="tag confirmed">Favourite</i>}{!!p.sample && <i class="tag due">Sample</i>}</small>
+              <small>{!p.live && <i class="tag">Hidden</i>}{!!p.featured && <i class="tag confirmed">Favourite</i>}{!!p.sample && <i class="tag due">Sample</i>}{p.hearts > 0 && <i class="tag">Saved by {p.hearts}</i>}</small>
             </span>
             <span class="end"><b>{money(p.price)}</b></span>
           </a>{!!p.sample && (
@@ -783,15 +943,18 @@ admin.get('/shop', async (c) => {
   const s = c.get('s')
   const { results: occasions } = await c.env.DB.prepare('SELECT name FROM occasions ORDER BY sort, id').all<{ name: string }>()
   const word = await pairingWord(c.env)
+  const live = c.req.url.startsWith('https:') || !!c.env.TELEGRAM_API
   return c.html(
     <Page c={c} title="Shop" at="Shop">
       <form method="post" class="stack">
         <h2>Ordering</h2>
-        <Text name="telegram" label="Your Telegram username" value={s.telegram} placeholder="lisha_crocher" hint="Every order opens a chat with this account. Without it, nobody can order." />
+        <Text name="upi_id" label="Your UPI ID" value={s.upi_id} placeholder="name@bank" autocomplete="off" hint="Buyers pay to this. Check every letter, then test it with ₹1. Without it, nobody can order." />
+        <Text name="upi_name" label="Name buyers see when they pay you" value={s.upi_name} maxlength={60} hint="Exactly as their payment app shows it, so they know it is you." />
+        <Text name="telegram" label="Your own Telegram username (optional)" value={s.telegram} placeholder="lisha_crocher" hint="For questions to you as a person. Orders do not need it." />
         <Tick name="away" checked={!!s.away} label="I am away. Pause new orders." />
         <Text name="away_text" label="What to say while you are away" value={s.away_text} rows={2} />
         <Text name="extra_days" label="Extra days for made-to-order pieces" value={s.extra_days} inputmode="numeric" hint="Raise this when your queue is long. Buyers see it on every piece you make after the order." />
-        <Text name="hold_hours" label="Hours to hold pieces for a new order" value={s.hold_hours} inputmode="numeric" hint={`Long enough for you to sleep. It becomes ${TALKING_HOURS} hours once their message arrives.`} />
+        <Text name="hold_hours" label="Hours to hold pieces for a new order" value={s.hold_hours} inputmode="numeric" hint="The time a buyer has to pay. Once they say they have paid, their pieces stay held until you check." />
 
         <h2>Prices and promises</h2>
         <Text name="delivery" label="Delivery charge in rupees" value={s.delivery} inputmode="numeric" />
@@ -831,21 +994,29 @@ admin.get('/shop', async (c) => {
       </form>
 
       <section>
-        <h2>Order alerts on Telegram</h2>
+        <h2>Telegram bot</h2>
         {!c.env.TELEGRAM_BOT_TOKEN ? (
-          <p class="hint">Optional. Add a bot token as described in the README, and a message reaches you for every new order, even when the buyer forgets to press Send.</p>
-        ) : s.bot_chat ? (
-          <p class="hint">Connected. You get a message for every new order.</p>
+          <p class="hint">Add your bot token as described in the README. Then buyers get their order news on Telegram, and you get a message for every order and payment.</p>
         ) : (
-          <form method="post" action="/admin/shop/pair" class="stack"><p>Send this word to your bot on Telegram, then press Connect: <b>{word}</b></p><button>Connect</button></form>
+          <>
+            {s.bot_name && <p>Your bot is <a href={tgLink(s.bot_name)} target="_blank" rel="noopener">@{s.bot_name}</a>. {s.bot_chat ? 'Alerts reach you there.' : 'Press the button and then START, so alerts reach you.'}</p>}
+            {s.bot_name && word && <a class={s.bot_chat ? 'btn' : 'btn main'} href={startLink(s, word)} target="_blank" rel="noopener">{s.bot_chat ? 'Send alerts to another Telegram account' : 'Get alerts on my Telegram'}</a>}
+            {live ? (
+              <form method="post" action="/admin/shop/bot"><button class={s.bot_name ? 'btn' : 'btn main'}>{s.bot_name ? 'Connect again' : 'Connect the bot'}</button></form>
+            ) : <p class="hint">Connect the bot from the live shop. Telegram cannot reach this computer.</p>}
+          </>
         )}
       </section>
-      <form method="post" action="/admin/logout"><button class="btn">Sign out</button></form>
+      <section>
+        <h2>Buyer accounts</h2>
+        <p class="hint">{googleReady(c.env) ? 'Buyers can sign in with Google. This address must be listed in the Google console:' : 'Off. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET as described in the README. In the Google console, list this address:'}</p>
+        <p class="pre">{googleReturn(c)}</p>
+      </section>      <form method="post" action="/admin/logout"><button class="btn">Sign out</button></form>
     </Page>,
   )
 })
 
-const PLAIN = ['headline', 'intro', 'about', 'city', 'reply_text', 'pay_text', 'returns_text', 'custom_budgets', 'custom_terms', 'away_text', 'seller_name', 'seller_address', 'seller_contact'] as const
+const PLAIN = ['upi_name', 'headline', 'intro', 'about', 'city', 'reply_text', 'pay_text', 'returns_text', 'custom_budgets', 'custom_terms', 'away_text', 'seller_name', 'seller_address', 'seller_contact'] as const
 const NUMBERS = ['delivery', 'free_above', 'extra_days', 'hold_hours', 'custom_crochet', 'custom_painting', 'custom_decor'] as const
 
 admin.post('/shop', async (c) => {
@@ -854,7 +1025,9 @@ admin.post('/shop', async (c) => {
   const handle = cleanHandle(f('telegram'))
   // A typing mistake must not quietly close the shop, so keep the old username.
   const badHandle = !!f('telegram') && !handle
-  const next: Partial<Settings> = { telegram: badHandle ? s.telegram : handle, away: f('away') ? '1' : '', custom_off: f('custom_off') ? '1' : '' }
+  const upi = cleanUpi(f('upi_id'))
+  const badUpi = !!f('upi_id') && !upi
+  const next: Partial<Settings> = { upi_id: badUpi ? s.upi_id : upi, telegram: badHandle ? s.telegram : handle, away: f('away') ? '1' : '', custom_off: f('custom_off') ? '1' : '' }
   for (const k of PLAIN) next[k] = f(k, 2000)
   for (const k of NUMBERS) next[k] = whole(f(k))
   if (!next.hold_hours) next.hold_hours = DEFAULTS.hold_hours
@@ -870,11 +1043,7 @@ admin.post('/shop', async (c) => {
       c.env.DB.prepare('INSERT INTO occasions (slug, name, sort) VALUES (?, ?, ?) ON CONFLICT (slug) DO UPDATE SET name = excluded.name, sort = excluded.sort').bind(slug, name, i),
     ),
   ])
-  return back(c, '/admin/shop', badHandle ? 'handle' : 'saved')
+  return back(c, '/admin/shop', badUpi ? 'upi' : badHandle ? 'handle' : 'saved')
 })
 
-admin.post('/shop/pair', async (c) => {
-  const chat = c.env.TELEGRAM_BOT_TOKEN ? await findChat(c.env, await pairingWord(c.env)) : null
-  if (chat) await saveSettings(c.env.DB, { bot_chat: chat })
-  return back(c, '/admin/shop', chat ? 'paired' : 'unpaired')
-})
+admin.post('/shop/bot', async (c) => back(c, '/admin/shop', (await connectBot(c.env, new URL(c.req.url).origin)) ? 'bot' : 'no_bot'))
