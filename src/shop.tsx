@@ -94,7 +94,7 @@ const HowItWorks = ({ s }: { s: Settings }) => (
     <ol>
       <li><b>Fill your bag here.</b> You see the full price with delivery before you order.</li>
       <li><b>Pay by UPI.</b> Your order page shows my UPI ID and a button that opens your UPI app with the amount filled in. The money comes straight to me.</li>
-      <li><b>I confirm and send it.</b> I check the payment myself and send you the tracking number{s.bot_name && ' on Telegram'}. {s.reply_text}</li>
+      <li><b>I confirm and send it.</b> I check the payment and send you the tracking number{s.bot_name && ' on Telegram'}.{s.reply_text && ` ${s.reply_text}`}</li>
     </ol>
   </section>
 )

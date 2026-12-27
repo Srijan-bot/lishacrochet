@@ -32,7 +32,7 @@ export const words = (full: FullOrder, s: Settings): [string, string] => {
   const back = owed(o)
   switch (step) {
     case 'price':
-      return ['Thank you. I am looking at your idea.', `Your price will show up on your order page. Nothing to pay until you say yes. ${s.reply_text}`]
+      return ['Thank you. I am looking at your idea.', `Your price will show up on your order page. Nothing to pay until you say yes. ${s.reply_text}`.trim()]
     case 'counter':
       return ['I have your price.', `You suggested ${money(c!.counter)}. I will say yes, or tell you my last price. You can still say yes to ${money(o.total)}.`]
     case 'yes':
@@ -50,7 +50,7 @@ export const words = (full: FullOrder, s: Settings): [string, string] => {
     case 'stuck':
       return ['Your payment is here. Thank you!', 'One of your pieces needs a closer look before I can confirm. I will write to you soon. If I cannot send it, you get everything back.']
     case 'check':
-      return ['Thank you. I am checking my bank.', `I look for your payment${o.claim ? ` with the number ${o.claim}` : ''} and confirm as soon as I see it. ${s.reply_text}`]
+      return ['Thank you. I am checking my bank.', `I look for your payment${o.claim ? ` with the number ${o.claim}` : ''} and confirm as soon as I see it. ${s.reply_text}`.trim()]
     case 'confirmed':
       return o.rest_at ? ['Everything is paid. Thank you!', 'I pack it next and send you the tracking number.'] : ['Your order is confirmed.', `I received ${money(o.paid)}. It is next on my table${c?.ready_by ? `, and ready by ${day(c.ready_by)}` : ''}.`]
     case 'making':

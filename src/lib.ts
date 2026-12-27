@@ -153,7 +153,7 @@ export const DEFAULTS = {
   free_above: 1500,
   extra_days: 0,
   hold_hours: 12,
-  reply_text: 'I reply to every message myself.',
+  reply_text: '',
   pay_text: 'You pay by UPI, straight to me, on your own order page. If I cannot send your order, you get everything back.',
   returns_text: 'If your parcel arrives damaged, send me a photo within 24 hours and I will repair it, replace it or refund you.',
   custom_off: '',

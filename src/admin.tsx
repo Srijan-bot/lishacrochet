@@ -959,7 +959,7 @@ admin.get('/shop', async (c) => {
         <h2>Prices and promises</h2>
         <Text name="delivery" label="Delivery charge in rupees" value={s.delivery} inputmode="numeric" />
         <Text name="free_above" label="Free delivery from this amount" value={s.free_above} inputmode="numeric" hint="Type 0 to always charge delivery." />
-        <Text name="reply_text" label="How soon you reply" value={s.reply_text} hint="Only promise what you can keep on a busy day." />
+        <Text name="reply_text" label="How soon you reply" value={s.reply_text} hint="Leave it empty to say nothing. Only promise what you can keep on a busy day." />
         <Text name="pay_text" label="How payment works" value={s.pay_text} rows={3} />
         <Text name="returns_text" label="If something goes wrong" value={s.returns_text} rows={3} />
 

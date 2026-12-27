@@ -90,7 +90,7 @@ const CustomPage = ({ c, i, like, pics, draft, errors = {} }: FormProps) => {
             <Field name="name" label="Your name" value={i.name} error={errors.name} autocomplete="name" required maxlength={80} />
             <Field name="phone" label="Phone number" hint="So I can reach you if you do not see my answer." value={i.phone} error={errors.phone} type="tel" inputmode="tel" autocomplete="tel" required maxlength={20} />
             <button class="buy wide"><Icon name="send" /> Send my idea</button>
-            <p class="fine">This is a question, not an order. Next you get a page where my price shows up. {s.reply_text}</p>
+            <p class="fine">This is a question, not an order. Next you get a page where my price shows up.{s.reply_text && ` ${s.reply_text}`}</p>
             {c.get('me') ? (
               <button class="quiet" formaction="/custom/draft" formnovalidate>{draft ? 'Save my changes' : 'Save as a draft'}</button>
             ) : googleReady(c.env) && (
