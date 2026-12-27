@@ -2,10 +2,11 @@ import { Hono } from 'hono'
 import { raw } from 'hono/html'
 import type { Child } from 'hono/jsx'
 import { pairingWord, requireAdmin, signIn, signOut } from './auth'
-import { CRAFTS, DEFAULTS, cleanHandle, code, day, fields, moment, money, plural, saveSettings, slugify, small, tgLink, today } from './lib'
-import type { App, Bindings, Craft, Ctx, Customer, Order, OrderEvent, Product, Settings, Status } from './lib'
+import { CRAFTS, DEFAULTS, cleanHandle, cleanPhone, code, day, fields, isDate, moment, money, plural, saveSettings, slugify, small, tgLink, today } from './lib'
+import type { App, Bindings, Craft, Ctx, Custom, Customer, Order, OrderEvent, Product, Settings, Status } from './lib'
 import { SOLD, STAGES, TALKING_HOURS, findChat, getOrder, holdState, holdUntil, moves, replies, setStatus, stageIndex, statusName } from './orders'
-import { removePhotos, savePhotos } from './photos'
+import { isPhoto, removePhotos, savePhoto, sizes } from './photos'
+import { CUSTOM_STAGES, MAKES, craftFor, customReplies, customStage, forgetPictures, makeOffer, saveIdea, sayYes, wishes } from './requests'
 
 export const admin = new Hono<App>()
 
@@ -51,6 +52,12 @@ const SAID: Record<string, string> = {
   moved: 'Moved on. The buyer sees it on their order page.',
   moved_already: 'This order had already moved on. Here is where it is now.',
   removed: 'Removed.',
+  offered: 'The price is on their page. Now send them the message below, so they know.',
+  offer: 'The price was not saved. It needs a name, a price and a date from today onwards.',
+  offer_late: 'This order is already confirmed or closed, so its price stays as it is.',
+  no_yes: 'They have not said yes to this price yet, so it cannot be confirmed.',
+  agreed: 'Noted. Now ask for the first payment.',
+  added: 'Added. Now give it a price.',
   paired: 'Connected. New orders will reach you on Telegram.',
   unpaired: 'I could not find your word. Send it to the bot, wait a moment, then try again.',
   handle: 'Saved, except your Telegram username. It needs 5 or more letters, numbers or underscores, and no spaces.',
@@ -111,19 +118,22 @@ admin.post('/logout', (c) => {
 
 // ---------- Today ----------
 
-type Row = Order & { phone: string; what: string; image: string }
+type Row = Order & { phone: string; what: string; image: string; custom: number | null; quoted_at: string; agreed_at: string }
 const listOrders = async (db: D1Database, where: string, ...bind: (string | number)[]) =>
   (
     await db
       .prepare(
-        `SELECT o.*, k.phone,
+        `SELECT o.*, k.phone, r.order_id AS custom, r.quoted_at, r.agreed_at,
            (SELECT group_concat(i.title, ', ') FROM order_items i WHERE i.order_id = o.id) AS what,
            COALESCE((SELECT i.image FROM order_items i WHERE i.order_id = o.id AND i.image != '' LIMIT 1), '') AS image
-         FROM orders o JOIN customers k ON k.id = o.customer_id WHERE ${where} LIMIT 200`,
+         FROM orders o JOIN customers k ON k.id = o.customer_id LEFT JOIN requests r ON r.order_id = o.id WHERE ${where} LIMIT 200`,
       )
       .bind(...bind)
       .all<Row>()
   ).results
+
+/** A custom order that is not confirmed yet is a question and an offer, with steps of its own. */
+const asking = (status: Status) => status === 'new' || status === 'talking'
 
 const OrderList = ({ list }: { list: Row[] }) => (
   <ul class="rows">
@@ -135,12 +145,13 @@ const OrderList = ({ list }: { list: Row[] }) => (
             <b>{o.name}</b>
             <small>{code(o.id)}, {o.what}</small>
             <small>
-              <i class={`tag ${o.status}`}>{statusName(o.status)}</i>
+              {o.custom && <i class="tag custom">Custom</i>}
+              <i class={`tag ${o.status}`}>{o.custom && asking(o.status) ? CUSTOM_STAGES[customStage(o)] : statusName(o.status)}</i>
               {o.needed_by && <i class="tag due">Needed {day(o.needed_by)}</i>}
               {o.status === 'new' && !!o.buyer_sent && <i class="tag due">Says they sent it</i>}
             </small>
           </span>
-          <span class="end"><b>{money(o.total)}</b><small>{day(o.created_at)}</small></span>
+          <span class="end"><b>{o.custom && !o.quoted_at ? 'No price' : money(o.total)}</b><small>{day(o.created_at)}</small></span>
         </a>
       </li>
     ))}
@@ -156,7 +167,7 @@ admin.get('/', async (c) => {
     db.prepare(
       `SELECT COUNT(*) AS recent, SUM(status NOT IN ('new', 'cancelled')) AS reached,
               (SELECT COALESCE(SUM(total), 0) FROM orders WHERE ${SOLD} AND created_at >= ?) AS month
-       FROM (SELECT status FROM orders ORDER BY id DESC LIMIT 30)`,
+       FROM (SELECT status FROM orders WHERE id NOT IN (SELECT order_id FROM requests) ORDER BY id DESC LIMIT 30)`,
     ).bind(`${today().slice(0, 7)}-01`).first<{ recent: number; reached: number; month: number }>(),
     db.prepare('SELECT COUNT(*) AS n FROM products WHERE sample = 1').first<number>('n'),
   ])
@@ -164,8 +175,20 @@ admin.get('/', async (c) => {
     !s.telegram && 'Add your Telegram username. Ordering stays closed until you do.',
     !s.about_image && 'Add a photo of yourself or your hands at work. Buyers trust a face.',
     !(s.seller_name && s.seller_contact) && 'Add your name and a contact for questions and complaints.',
+    !s.custom_off && !s.custom_crochet && !s.custom_painting && !s.custom_decor && 'Say what a custom piece starts from, so people know before they ask.',
     samples! > 0 && `Replace or remove the ${plural(samples!, 'sample piece')} under Pieces.`,
   ].filter(Boolean)
+  const custom = (stage: keyof typeof CUSTOM_STAGES) => ({ name: CUSTOM_STAGES[stage], hint: '', list: open.filter((o) => o.custom && asking(o.status) && customStage(o) === stage) })
+  const plain = (status: Status, hint = '') => ({ name: statusName(status), hint, list: open.filter((o) => o.status === status && !(o.custom && asking(status))) })
+  const groups = [
+    custom('price'),
+    plain('talking'),
+    custom('payment'),
+    plain('new', 'Saved on the website, but not matched to a Telegram message yet. If none arrives, call them.'),
+    plain('confirmed'),
+    plain('making'),
+    custom('yes'),
+  ].filter((g) => g.list.length)
   return c.html(
     <Page c={c} title="Today" at="Today">
       {todo.length > 0 && (
@@ -189,16 +212,13 @@ admin.get('/', async (c) => {
           </ul>
         </section>
       )}
-      {(['talking', 'new', 'confirmed', 'making'] as Status[]).map((status) => {
-        const list = open.filter((o) => o.status === status)
-        return list.length > 0 && (
-          <section>
-            <h2>{statusName(status)} <small>{list.length}</small></h2>
-            {status === 'new' && <p class="hint">Saved on the website, but not matched to a Telegram message yet. If none arrives, call them.</p>}
-            <OrderList list={list} />
-          </section>
-        )
-      })}
+      {groups.map(({ name, hint, list }) => (
+        <section>
+          <h2>{name} <small>{list.length}</small></h2>
+          {hint && <p class="hint">{hint}</p>}
+          <OrderList list={list} />
+        </section>
+      ))}
       {!open.length && <p class="empty">Nothing is waiting for you. New orders show up here.</p>}
     </Page>,
   )
@@ -211,14 +231,17 @@ admin.get('/orders', async (c) => {
   const q = (c.req.query('q') ?? '').trim()
   const list = q
     ? await listOrders(c.env.DB, "(o.name LIKE ?1 OR k.phone LIKE ?1 OR 'LC-' || o.id LIKE ?1) ORDER BY o.id DESC", `%${q}%`)
+    : status === 'custom'
+      ? await listOrders(c.env.DB, 'r.order_id IS NOT NULL ORDER BY o.id DESC')
     : status
       ? await listOrders(c.env.DB, 'o.status = ? ORDER BY o.id DESC', status)
       : await listOrders(c.env.DB, '1 ORDER BY o.id DESC')
   return c.html(
     <Page c={c} title="Orders" at="Orders">
+      <a class="btn main" href="/admin/orders/new">Add a custom order</a>
       <form class="search"><input type="search" name="q" value={q} placeholder="Name, phone or order number" aria-label="Search orders" /><button>Search</button></form>
       <nav class="chips" aria-label="Filter orders">
-        {[['', 'All'], ...STAGES.map((x) => [x.status, x.admin]), ['cancelled', 'Cancelled']].map(([v, label]) => (
+        {[['', 'All'], ['custom', 'Custom'], ...STAGES.map((x) => [x.status, x.admin]), ['cancelled', 'Cancelled']].map(([v, label]) => (
           <a href={v ? `/admin/orders?status=${v}` : '/admin/orders'} aria-current={!q && v === status ? 'page' : undefined}>{label}</a>
         ))}
       </nav>
@@ -227,12 +250,88 @@ admin.get('/orders', async (c) => {
   )
 })
 
+/** For requests that reach Lisha in person, by phone or on Instagram. The buyer gets the same page and price. */
+const NewCustom = ({ c, v = () => '', error }: { c: Ctx; v?: (name: string) => string; error?: string }) => (
+  <Page c={c} title="Add a custom order" at="Orders" back="/admin/orders">
+    {error && <p class="said bad" role="alert">{error}</p>}
+    <p class="hint">For someone who asked you in person, by phone or on Instagram. Next you give a price, and they get a page where they can say yes.</p>
+    <form method="post" class="stack">
+      <Text name="name" label="Their name" value={v('name')} required maxlength={80} />
+      <Text name="phone" label="Their phone number" value={v('phone')} type="tel" required maxlength={20} />
+      <fieldset class="picks">
+        <legend>What is it?</legend>
+        {Object.entries(MAKES).map(([craft, { name }]) => <Tick type="radio" name="craft" value={craft} checked={(v('craft') || 'crochet') === craft} label={name} />)}
+      </fieldset>
+      <Text name="idea" label="What do they want?" value={v('idea')} rows={4} required maxlength={1500} hint="They see this on their page." />
+      <Text name="needed_by" label="When do they need it?" value={v('needed_by')} type="date" />
+      <div class="next"><button>Add it</button></div>
+    </form>
+  </Page>
+)
+admin.get('/orders/new', (c) => c.html(<NewCustom c={c} />))
+admin.post('/orders/new', async (c) => {
+  const f = await fields(c)
+  const phone = cleanPhone(f('phone', 20))
+  const name = f('name', 80)
+  const idea = f('idea', 1500)
+  if (!phone || !name || !idea) return c.html(<NewCustom c={c} v={(k) => f(k, 1500)} error={phone ? 'A custom order needs a name and what they want.' : 'Please check the phone number. It should have 10 digits.'} />, 400)
+  const token = await saveIdea(c.env.DB, { craft: craftFor(f('craft')) || 'other', idea, name, phone, needed_by: realDate(f('needed_by', 10)), size: '', colours: '', budget: '' }, null)
+  return back(c, `/admin/orders/${(await getOrder(c.env.DB, 'token', token))!.order.id}`, 'added')
+})
+const realDate = (v: string) => (/^\d{4}-\d\d-\d\d$/.test(v) && isDate(v) ? v : '')
+
+const IdeaPart = ({ o, custom }: { o: Order; custom: Custom }) => (
+  <section>
+    <h2>Their idea</h2>
+    <p class="pre idea">{custom.idea}</p>
+    {custom.photos.length > 0 && <ul class="shots">{custom.photos.map((src, n) => <li><a href={src} target="_blank"><img src={small(src)} alt={`Their photo ${n + 1}`} width="110" height="137" /></a></li>)}</ul>}
+    <dl class="facts">
+      <div><dt>What</dt><dd>{MAKES[custom.craft].name}</dd></div>
+      {wishes(o, custom).map(([k, v]) => <div><dt>{k}</dt><dd>{k === 'Like' && custom.like_slug ? <a href={`/p/${custom.like_slug}`} target="_blank">{v}</a> : v}</dd></div>)}
+    </dl>
+  </section>
+)
+
+const OfferPart = ({ o, custom, title, s }: { o: Order; custom: Custom; title: string; s: Settings }) => {
+  const stage = customStage(custom)
+  const path = `/admin/orders/${o.id}`
+  const form = (
+    <form method="post" action={`${path}/offer`} class="stack">
+      <Text name="title" label="What you will make" value={title} required maxlength={80} hint="Say it so they know exactly what they get, like Grey elephant with a pink scarf, 20 cm." />
+      <Text name="price" label="Price in rupees" value={o.subtotal || ''} required inputmode="numeric" />
+      <Text name="delivery" label="Delivery charge" value={custom.quoted_at ? o.delivery : s.delivery} inputmode="numeric" />
+      <Text name="advance" label="First payment, before you start" value={custom.advance || ''} inputmode="numeric" hint="Leave it empty to ask for half." />
+      <Text name="ready_by" label="Ready by" value={custom.ready_by} type="date" min={today()} required hint={o.needed_by ? `They need it by ${day(o.needed_by)}. Leave time for delivery.` : undefined} />
+      <Text name="includes" label="Good to know" value={custom.quoted_at ? custom.includes : s.custom_terms} rows={5} maxlength={1000} />
+      <button class="main">{custom.quoted_at ? 'Save the new price' : 'Give this price'}</button>
+    </form>
+  )
+  if (stage === 'price') return <section><h2>Your price</h2>{form}</section>
+  return (
+    <section>
+      <h2>Your price</h2>
+      <dl class="facts">
+        <div><dt>{title}</dt><dd>{money(o.subtotal)}</dd></div>
+        <div><dt>Delivery</dt><dd>{money(o.delivery)}</dd></div>
+        <div><dt>Total</dt><dd><b>{money(o.total)}</b></dd></div>
+        <div><dt>First payment</dt><dd><b>{money(custom.advance)}</b></dd></div>
+        <div><dt>Ready by</dt><dd>{day(custom.ready_by)}</dd></div>
+      </dl>
+      {stage === 'yes' && (
+        <form method="post" action={`${path}/yes`}><input type="hidden" name="seen" value={custom.quoted_at} /><button class="btn">They said yes in our chat</button></form>
+      )}
+      <details><summary>Change the price</summary>{stage === 'payment' && <p class="hint">They said yes to this price. If you change it, they have to say yes again.</p>}{form}</details>
+    </section>
+  )
+}
+
 const orderFor = async (c: Ctx) => getOrder(c.env.DB, 'id', c.req.param('id')!)
 
 admin.get('/orders/:id', async (c) => {
   const full = await orderFor(c)
   if (!full) return c.notFound()
-  const { order: o, items } = full
+  const { order: o, items, custom } = full
+  const stage = custom && asking(o.status) ? customStage(custom) : null
   const [k, events] = await Promise.all([
     c.env.DB.prepare('SELECT * FROM customers WHERE id = ?').bind(o.customer_id).first<Customer>(),
     c.env.DB.prepare('SELECT * FROM order_events WHERE order_id = ? ORDER BY id DESC').bind(o.id).all<OrderEvent>(),
@@ -240,9 +339,12 @@ admin.get('/orders/:id', async (c) => {
   const [next, cancel] = moves(o.status)
   const hold = holdState(full)
   const path = `/admin/orders/${o.id}`
+  const origin = new URL(c.req.url).origin
+  // The first general reply asks a new order for payment, which a custom order has behind it.
+  const texts = custom && stage ? customReplies(o, custom, items[0].title, origin) : replies(full, origin).slice(custom ? 1 : 0)
   return c.html(
     <Page c={c} title={`${code(o.id)}, ${o.name}`} at="Orders" back="/admin/orders">
-      <p><i class={`tag ${o.status}`}>{statusName(o.status)}</i> {o.needed_by && <i class="tag due">Needed by {day(o.needed_by)}</i>}</p>
+      <p>{custom && <i class="tag custom">Custom</i>} <i class={`tag ${o.status}`}>{stage ? CUSTOM_STAGES[stage] : statusName(o.status)}</i> {o.needed_by && <i class="tag due">Needed by {day(o.needed_by)}</i>}</p>
       {hold !== 'none' && <p class="hint">{hold === 'live' ? `Held until ${moment(o.hold_until)}` : 'The hold has ended, so others can buy these pieces'}</p>}
       <div class="actions">
         <a class="btn" href={tgLink(k!.telegram || k!.phone)} target="_blank" rel="noopener">Open Telegram</a>
@@ -250,7 +352,10 @@ admin.get('/orders/:id', async (c) => {
         <a class="btn" href={`/admin/people/${k!.id}`}>About {o.name.split(' ')[0]}</a>
       </div>
 
-      <section>
+      {custom && <IdeaPart o={o} custom={custom} />}
+      {custom && stage && <OfferPart o={o} custom={custom} title={items[0].title} s={c.get('s')} />}
+
+      {!stage && <section>
         <ul class="rows">
           {items.map((i) => (
             <li><div>
@@ -261,32 +366,41 @@ admin.get('/orders/:id', async (c) => {
           ))}
         </ul>
         <dl class="facts">
-          <div><dt>Delivery to {o.pincode}</dt><dd>{money(o.delivery)}</dd></div>
+          <div><dt>{o.pincode ? `Delivery to ${o.pincode}` : 'Delivery'}</dt><dd>{money(o.delivery)}</dd></div>
           <div><dt>Total</dt><dd><b>{money(o.total)}</b></dd></div>
           <div><dt>Still to pay</dt><dd><b>{money(Math.max(0, o.total - o.paid))}</b></dd></div>
+          {custom?.ready_by && <div><dt>Ready by</dt><dd>{day(custom.ready_by)}</dd></div>}
           {k!.address && <div><dt>Address</dt><dd class="pre">{k!.address}</dd></div>}
           {!!o.gift && <div><dt>Gift</dt><dd>No price in the parcel</dd></div>}
           {o.gift_note && <div><dt>Card says</dt><dd class="pre">{o.gift_note}</dd></div>}
           {o.message && <div><dt>Their message</dt><dd class="pre">{o.message}</dd></div>}
         </dl>
-      </section>
+      </section>}
 
       <section>
         <h2>Replies you can copy</h2>
-        {replies(full, new URL(c.req.url).origin).map(([name, text], i) => (
-          <details><summary>{name}</summary><p id={`r${i}`}>{text}</p><button type="button" data-copy={`#r${i}`}>Copy</button></details>
+        {texts.map(({ name, text }, i) => (
+          <details open={i === 0 && !!custom?.quoted_at && !!stage}>
+            <summary>{name}</summary>
+            <p id={`r${i}`}>{text}</p>
+            <div class="actions">
+              <button type="button" data-copy={`#r${i}`}>Copy</button>
+              {stage && <a class="btn" href={tgLink(k!.telegram || k!.phone, text)} target="_blank" rel="noopener">Telegram</a>}
+              {stage && <a class="btn" href={`sms:${k!.phone}?&body=${encodeURIComponent(text)}`}>SMS</a>}
+            </div>
+          </details>
         ))}
       </section>
 
-      <section>
+      {!stage && <section>
         <h2>Payment and delivery</h2>
         <form method="post" action={`${path}/edit`} class="stack">
           <Text name="paid" label="Paid so far" value={o.paid} inputmode="numeric" />
-          <Text name="delivery" label="Delivery charge" value={o.delivery} inputmode="numeric" />
+          {!custom && <Text name="delivery" label="Delivery charge" value={o.delivery} inputmode="numeric" />}
           <Text name="tracking" label="Courier and tracking number" value={o.tracking} />
           <button>Save</button>
         </form>
-      </section>
+      </section>}
 
       <section>
         <h2>Add an update</h2>
@@ -308,18 +422,18 @@ admin.get('/orders/:id', async (c) => {
         {hold !== 'none' && <form method="post" action={`${path}/hold`}><button class="btn">Hold for {TALKING_HOURS} more hours</button></form>}
         <a class="btn" href={`/o/${o.token}`} target="_blank">See the buyer's page</a>
         {cancel && (
-          <form method="post" action={`${path}/status`} data-confirm="Cancel this order? Its pieces go back on sale.">
+          <form method="post" action={`${path}/status`} data-confirm={custom ? `Close this ${stage ? 'request' : 'order'}? Their photos are deleted, and this cannot be undone.` : 'Cancel this order? Its pieces go back on sale.'}>
             <input type="hidden" name="from" value={o.status} /><input type="hidden" name="to" value={cancel} />
-            <button class="btn danger">Cancel order</button>
+            <button class="btn danger">{stage ? 'Close request' : 'Cancel order'}</button>
           </form>
         )}
       </div>
 
-      {next && (
+      {next && (!stage || stage === 'payment') && (
         <form class="next" method="post" action={`${path}/status`}>
           <input type="hidden" name="from" value={o.status} />
           <input type="hidden" name="to" value={next} />
-          <button>{STAGES[stageIndex(o.status)].next}</button>
+          <button>{stage ? 'The first payment is here. Confirm' : STAGES[stageIndex(o.status)].next}</button>
         </form>
       )}
     </Page>,
@@ -335,7 +449,33 @@ admin.post('/orders/:id/status', async (c) => {
   // A page left open must not move the order twice.
   if (f('from') !== full.order.status) return back(c, path, 'moved_already')
   if (!moves(full.order.status).includes(to)) return c.text('That step is not possible.', 400)
-  return back(c, path, await setStatus(c.env.DB, full.order, to))
+  const { custom } = full
+  if (custom && to === 'confirmed' && customStage(custom) !== 'payment') return back(c, path, 'no_yes')
+  const said = await setStatus(c.env.DB, full.order, to)
+  if (custom && said === 'moved') {
+    if (to === 'confirmed') await c.env.DB.prepare('UPDATE orders SET paid = MAX(paid, ?) WHERE id = ?').bind(custom.advance, full.order.id).run()
+    if (to === 'cancelled') await forgetPictures(c.env, custom)
+  }
+  return back(c, path, said)
+})
+admin.post('/orders/:id/offer', async (c) => {
+  const full = await orderFor(c)
+  if (!full?.custom) return c.notFound()
+  const f = await fields(c)
+  const path = `/admin/orders/${full.order.id}`
+  const title = f('title', 80)
+  const [price, delivery] = [whole(f('price')), whole(f('delivery'))]
+  const ready_by = realDate(f('ready_by', 10))
+  if (!title || price < 1 || ready_by < today()) return back(c, path, 'offer')
+  const [moved] = await makeOffer(c.env.DB, full.order.id, {
+    title, price, delivery, ready_by, includes: f('includes', 1000), advance: whole(f('advance')) || Math.ceil((price + delivery) / 2),
+  })
+  return back(c, path, moved.meta.changes ? 'offered' : 'offer_late')
+})
+admin.post('/orders/:id/yes', async (c) => {
+  const f = await fields(c)
+  const id = Number(c.req.param('id'))
+  return back(c, `/admin/orders/${id}`, (await sayYes(c.env.DB, id, f('seen', 40), 'They said yes in the chat')) ? 'agreed' : 'moved_already')
 })
 admin.post('/orders/:id/hold', async (c) => {
   await c.env.DB.prepare("UPDATE orders SET hold_until = ? WHERE id = ? AND status IN ('new', 'talking')").bind(holdUntil(TALKING_HOURS), c.req.param('id')).run()
@@ -344,7 +484,7 @@ admin.post('/orders/:id/hold', async (c) => {
 const whole = (v: string) => Math.max(0, Math.round(Number(v.replace(/[^\d.]/g, '')) || 0))
 admin.post('/orders/:id/edit', async (c) => {
   const f = await fields(c)
-  await c.env.DB.prepare('UPDATE orders SET paid = ?, delivery = ?, tracking = ? WHERE id = ?')
+  await c.env.DB.prepare('UPDATE orders SET paid = ?, delivery = CASE WHEN id IN (SELECT order_id FROM requests) THEN delivery ELSE ? END, tracking = ? WHERE id = ?')
     .bind(whole(f('paid')), whole(f('delivery')), f('tracking'), c.req.param('id')).run()
   return back(c, `/admin/orders/${c.req.param('id')}`)
 })
@@ -374,14 +514,13 @@ const pictures = (json: string): string[] => {
     return []
   }
 }
-const TYPES: Record<string, string> = { 'image/webp': 'webp', 'image/jpeg': 'jpg' }
 
 admin.post('/photos', async (c) => {
   const { large, small: little } = await c.req.parseBody()
-  if (!(large instanceof File) || !(little instanceof File) || !TYPES[large.type] || large.type !== little.type) return c.json({ error: 'Only photos can be added.' }, 400)
+  if (!isPhoto(large, little)) return c.json({ error: 'Only photos can be added.' }, 400)
   if (!c.env.SUPABASE_KEY) return c.json({ error: 'Photo storage is not set up yet. See "Put it online" in the README.' }, 503)
-  const src = `/img/${crypto.randomUUID()}.${TYPES[large.type]}`
-  if (!(await savePhotos(c.env, { [src.slice(5)]: large, [small(src).slice(5)]: little }))) return c.json({ error: 'The photo storage did not accept the photo. Try again in a minute.' }, 502)
+  const src = await savePhoto(c.env, large as File, little as File)
+  if (!src) return c.json({ error: 'The photo storage did not accept the photo. Try again in a minute.' }, 502)
   return c.json({ src })
 })
 
@@ -392,7 +531,7 @@ const dropPhoto = async (env: Bindings, src: string) => {
     `SELECT 1 FROM order_items WHERE image = ?1 UNION ALL SELECT 1 FROM order_events WHERE image = ?1
      UNION ALL SELECT 1 FROM product_images WHERE src = ?1 UNION ALL SELECT 1 FROM settings WHERE value = ?1 LIMIT 1`,
   ).bind(src).first()
-  if (!used) await removePhotos(env, [src.slice(5), small(src).slice(5)])
+  if (!used) await removePhotos(env, sizes(src))
 }
 
 // ---------- Pieces ----------
@@ -661,6 +800,15 @@ admin.get('/shop', async (c) => {
         <Text name="pay_text" label="How payment works" value={s.pay_text} rows={3} />
         <Text name="returns_text" label="If something goes wrong" value={s.returns_text} rows={3} />
 
+        <h2>Custom orders</h2>
+        <p class="hint">People send you an idea and photos. You give a price, and they say yes on their page.</p>
+        <Tick name="custom_off" checked={!!s.custom_off} label="Pause custom orders" />
+        <Text name="custom_crochet" label="Custom crochet starts from" value={s.custom_crochet || ''} inputmode="numeric" />
+        <Text name="custom_painting" label="Custom paintings start from" value={s.custom_painting || ''} inputmode="numeric" />
+        <Text name="custom_decor" label="Custom painted decor starts from" value={s.custom_decor || ''} inputmode="numeric" hint="In rupees. Leave these empty to show no price." />
+        <Text name="custom_budgets" label="Budgets people can choose, one on each line" value={s.custom_budgets} rows={4} />
+        <Text name="custom_terms" label="Good to know, added to every price you give" value={s.custom_terms} rows={5} maxlength={1000} hint="Say here what happens to the first payment if they change their mind." />
+
         <h2>Home page</h2>
         <Text name="headline" label="Headline" value={s.headline} maxlength={80} />
         <Text name="intro" label="Line under the headline" value={s.intro} rows={2} maxlength={200} />
@@ -697,8 +845,8 @@ admin.get('/shop', async (c) => {
   )
 })
 
-const PLAIN = ['headline', 'intro', 'about', 'city', 'reply_text', 'pay_text', 'returns_text', 'away_text', 'seller_name', 'seller_address', 'seller_contact'] as const
-const NUMBERS = ['delivery', 'free_above', 'extra_days', 'hold_hours'] as const
+const PLAIN = ['headline', 'intro', 'about', 'city', 'reply_text', 'pay_text', 'returns_text', 'custom_budgets', 'custom_terms', 'away_text', 'seller_name', 'seller_address', 'seller_contact'] as const
+const NUMBERS = ['delivery', 'free_above', 'extra_days', 'hold_hours', 'custom_crochet', 'custom_painting', 'custom_decor'] as const
 
 admin.post('/shop', async (c) => {
   const f = await fields(c)
@@ -706,7 +854,7 @@ admin.post('/shop', async (c) => {
   const handle = cleanHandle(f('telegram'))
   // A typing mistake must not quietly close the shop, so keep the old username.
   const badHandle = !!f('telegram') && !handle
-  const next: Partial<Settings> = { telegram: badHandle ? s.telegram : handle, away: f('away') ? '1' : '' }
+  const next: Partial<Settings> = { telegram: badHandle ? s.telegram : handle, away: f('away') ? '1' : '', custom_off: f('custom_off') ? '1' : '' }
   for (const k of PLAIN) next[k] = f(k, 2000)
   for (const k of NUMBERS) next[k] = whole(f(k))
   if (!next.hold_hours) next.hold_hours = DEFAULTS.hold_hours

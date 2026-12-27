@@ -110,6 +110,17 @@ const sendPhoto = (type = 'image/webp') => {
   return post('/admin/photos', body)
 }
 const move = (id, from, to) => post(`/admin/orders/${id}/status`, { from, to })
+/** Sends a custom order idea, with this many photos. */
+const WEBP = 'RIFF\0\0\0\0WEBPVP8 '
+const askIdea = (more = {}, shots = [], headers) => {
+  const body = new FormData()
+  for (const [k, v] of Object.entries({ craft: 'crochet', idea: 'A small grey elephant', name: 'Asha Rao', phone: String(++phones), ...more })) body.append(k, v)
+  for (const shot of shots) for (const size of ['large', 'small']) body.append(size, new Blob([shot], { type: 'image/webp' }), size)
+  return post('/custom', body, headers)
+}
+const nextYear = `${new Date().getFullYear() + 1}-06-15`
+const offer = (id, more = {}) => post(`/admin/orders/${id}/offer`, { title: 'Grey elephant, 20 cm', price: '900', delivery: '80', advance: '', ready_by: nextYear, includes: 'One small change', ...more })
+const seenOn = async (path) => (await page(path)).match(/name="seen" value="([^"]+)"/)?.[1]
 const stockOf = async (title) => (await page('/admin/pieces')).split(`<b>${title}</b><small>`)[1].split('</small>')[0]
 
 test('the server sets the price, and Telegram gets the finished order', async () => {
@@ -266,6 +277,98 @@ test('a painted bottle gets its own shelf and keeps its kind when edited', async
   assert.ok((await page('/shop/decor')).includes('Blue bottle'))
   assert.ok(!(await page('/shop/paintings')).includes('Blue bottle'))
   assert.match(await page(`/admin/pieces/${p.id}`), /value="decor" name="craft" checked/)
+})
+
+test('a custom order goes from idea to price to yes to confirmed', async () => {
+  const like = await addPiece('Bunny to copy')
+  const before = photos.size
+  const res = await askIdea({ like: like.slug, size: 'Like a mug', budget: 'Not sure, tell me', colours: 'grey and pink' }, [WEBP, WEBP])
+  const [, path] = res.headers.get('location').match(/^(\/o\/\w+)\?sent=all$/)
+  assert.equal(photos.size, before + 4)
+  let mine = await page(path)
+  assert.ok(mine.includes('A small grey elephant') && mine.includes('Bunny to copy'))
+  const text = new URL(mine.match(/href="(https:\/\/t\.me\/lisha_test_shop\?text=[^"]+)"/)[1].replaceAll('&amp;', '&')).searchParams.get('text')
+  assert.match(text, /could you make this for me\? My request is LC-\d+/)
+  assert.match(text, /Colours: grey and pink/)
+
+  const id = await lastOrder()
+  assert.ok((await page('/admin')).includes('Needs your price'))
+  assert.ok((await page('/admin/orders?status=custom')).includes(`/admin/orders/${id}`))
+  assert.match((await offer(id, { price: '0' })).headers.get('location'), /said=offer$/)
+  assert.match((await offer(id, { ready_by: '2020-01-01' })).headers.get('location'), /said=offer$/)
+  assert.match((await offer(id)).headers.get('location'), /said=offered/)
+  assert.match((await move(id, 'talking', 'confirmed')).headers.get('location'), /said=no_yes/)
+
+  // A price that changed while they were reading needs a new yes.
+  const old = await seenOn(path)
+  await offer(id, { price: '1100' })
+  assert.match((await post(`${path}/yes`, { seen: old })).headers.get('location'), /changed/)
+  assert.match((await post(`${path}/yes`, { seen: '' })).headers.get('location'), /changed/)
+  const seen = await seenOn(path)
+  await Promise.all([1, 2].map(() => post(`${path}/yes`, { seen })))
+  mine = await page(path)
+  assert.ok(mine.includes('You said yes') && mine.includes('₹590'))
+  assert.equal((await page(`/admin/orders/${id}`)).split('The buyer said yes').length - 1, 1)
+
+  assert.match((await move(id, 'talking', 'confirmed')).headers.get('location'), /said=moved$/)
+  assert.match(await page(`/admin/orders/${id}`), /name="paid" value="590"/)
+  assert.match((await offer(id, { price: '5' })).headers.get('location'), /said=offer_late/)
+  await post(`/admin/orders/${id}/edit`, { paid: '590', tracking: 'AB1' })
+  assert.ok((await page(path)).includes('₹1,180'), 'the agreed total stays')
+})
+
+test('a closed request forgets the photos but not the piece it was like', async () => {
+  const { src } = await (await sendPhoto()).json()
+  const like = await addPiece('Keeps its photo', { images: JSON.stringify([src]) })
+  const before = photos.size
+  await askIdea({ like: like.slug }, [WEBP])
+  const id = await lastOrder()
+  assert.equal(photos.size, before + 2)
+  await move(id, 'new', 'cancelled')
+  assert.equal(photos.size, before)
+  assert.equal((await fetch(SITE + src)).status, 200)
+})
+
+test('an idea is saved even when its photos are not', async () => {
+  const before = photos.size
+  assert.match((await askIdea({}, ['<svg onload=x>'])).headers.get('location'), /sent=text/)
+  storageWorks = false
+  const res = await askIdea({}, [WEBP])
+  storageWorks = true
+  assert.match(res.headers.get('location'), /sent=text/)
+  assert.ok((await page(res.headers.get('location'))).includes('Your photos did not come through'))
+  assert.equal(photos.size, before)
+})
+
+test('custom requests are checked, limited and can be paused', async () => {
+  const before = await lastOrder()
+  for (const bad of [{ craft: 'cake' }, { idea: 'x' }, { name: '' }, { phone: '123' }, { needed_by: '2020-01-01' }]) assert.equal((await askIdea(bad)).status, 400)
+  assert.equal((await askIdea({ website: 'spam' })).status, 400)
+  await openShop({ custom_off: '1' })
+  assert.equal((await askIdea()).status, 400)
+  assert.ok(!(await page('/p/careful-form')).includes('/custom?like='))
+  await openShop({ custom_crochet: '450' })
+  assert.equal(await lastOrder(), before)
+  assert.ok((await page('/custom')).includes('from ₹450'))
+  // Coming from a piece, its kind is already known, so the page does not ask.
+  const form = await page('/custom?like=careful-form')
+  assert.ok(form.includes('Something like') && form.includes('type="hidden" name="craft" value="painting"') && !form.includes('What shall I make?'))
+  const phone = '9822222222'
+  for (const status of [303, 303, 303, 429]) assert.equal((await askIdea({ phone })).status, status)
+  const res = await askIdea({ idea: '<script>x</script>', name: '<b>A</b>' })
+  assert.ok(!(await page(res.headers.get('location'))).includes('<script>x'))
+  assert.ok(!(await page(`/admin/orders/${await lastOrder()}`)).includes('<script>x'))
+})
+
+test('Lisha can add a custom order herself and note a yes from the chat', async () => {
+  assert.equal((await post('/admin/orders/new', { name: 'Meera', phone: '1', idea: 'A blue vase' })).status, 400)
+  const res = await post('/admin/orders/new', { name: 'Meera', phone: '9833333333', craft: 'decor', idea: 'A blue vase' })
+  const path = res.headers.get('location').split('?')[0]
+  await post(`${path}/offer`, { title: 'Blue vase', price: '600', ready_by: nextYear })
+  const admin = await page(path)
+  assert.match(admin, /href="sms:\+?919833333333/)
+  assert.match((await post(`${path}/yes`, { seen: await seenOn(path) })).headers.get('location'), /said=agreed/)
+  assert.ok((await page('/admin')).includes('Waiting for their payment'))
 })
 
 // The last test, because it empties the shop of samples.

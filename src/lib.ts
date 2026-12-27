@@ -25,6 +25,7 @@ export const CRAFTS = {
   decor: { path: '/shop/decor', name: 'Decor', heading: 'Painted bottles, pots and more' },
 }
 export type Craft = keyof typeof CRAFTS
+export type CustomCraft = Craft | 'other'
 
 export type Product = {
   id: number
@@ -70,6 +71,24 @@ export type Order = {
   created_at: string
 }
 export type OrderItem = { id: number; product_id: number | null; title: string; choice: string; image: string; price: number; qty: number; kind: Product['kind'] | null }
+/** What a buyer asked for in a custom order, and what Lisha offered. */
+export type Custom = {
+  order_id: number
+  craft: CustomCraft
+  idea: string
+  like_title: string
+  /** Empty when that piece is no longer in the shop. */
+  like_slug: string | null
+  size: string
+  colours: string
+  budget: string
+  photos: string[]
+  includes: string
+  advance: number
+  ready_by: string
+  quoted_at: string
+  agreed_at: string
+}
 export type OrderEvent = { id: number; text: string; image: string; shared: number; created_at: string }
 export type Customer = {
   id: number
@@ -99,6 +118,13 @@ export const DEFAULTS = {
   reply_text: 'I reply to every message myself.',
   pay_text: 'You pay nothing on this website. Once I confirm your order, I share the payment details in our Telegram chat.',
   returns_text: 'If your parcel arrives damaged, send me a photo on Telegram within 24 hours and I will repair it, replace it or refund you.',
+  custom_off: '',
+  // What custom pieces start from. 0 shows nothing.
+  custom_crochet: 0,
+  custom_painting: 0,
+  custom_decor: 0,
+  custom_budgets: '₹500 to ₹1,000\n₹1,000 to ₹2,500\n₹2,500 to ₹5,000\nMore than ₹5,000',
+  custom_terms: 'One small change is included before I start. It is made by hand, so it will be close to your photo, not a copy of it. If I cannot finish it, you get back everything you paid.',
   away: '',
   away_text: 'I am away for a few days. You can look around, and ordering opens again soon.',
   seller_name: '',

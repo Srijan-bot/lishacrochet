@@ -1,118 +1,14 @@
 import { Hono } from 'hono'
 import { raw } from 'hono/html'
-import type { Child } from 'hono/jsx'
+import { IdeaCard, OfferCard, askFor, custom, customWords } from './custom'
+import { Field, Icon, NAME, Page } from './layout'
 import { STAGES, alertLisha, buyerMessage, choices, daysFor, deliveryFor, getOrder, holdState, photoAt, placeOrder, priceBag, readBag, stageIndex } from './orders'
 import type { Bag, Buyer } from './orders'
 import { CRAFTS, cleanPhone, code, day, fields, isDate, iso, moment, money, plural, small, tgLink, today } from './lib'
 import type { App, Ctx, OrderEvent, Product, Settings } from './lib'
 
-const NAME = 'Lisha Crocher and painting'
-
-// ---------- Shared pieces ----------
-
-const Icon = ({ name }: { name: 'bag' | 'plus' | 'send' | 'close' | 'copy' }) => {
-  const d = {
-    bag: 'M5 8h14l1 12H4L5 8Zm3.5 2.5V7a3.5 3.5 0 0 1 7 0v3.5',
-    plus: 'M12 5v14M5 12h14',
-    send: 'M21 4 3 11.2l6 2.3M21 4l-3.2 15.5L9 13.5M21 4 9 13.5m0 0V20l3.4-4.1',
-    close: 'M6 6l12 12M18 6 6 18',
-    copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
-  }[name]
-  return (
-    <svg class="icon" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d={d} />
-    </svg>
-  )
-}
-
 // Drawn once, because a full shelf shows it on every card.
 const PLUS = raw(String(<Icon name="plus" />))
-
-type PageProps = { c: Ctx; title: string; description?: string; image?: string; at?: string; hidden?: boolean; children: Child }
-
-const Page = ({ c, title, description, image = '/share.png', at, hidden, children }: PageProps) => {
-  const s = c.get('s')
-  const origin = new URL(c.req.url).origin
-  const version = c.env.VERSION.id.slice(0, 8)
-  return (
-    <>
-      {raw('<!DOCTYPE html>')}
-      <html lang="en-IN">
-        <head>
-          <meta charset="utf-8" />
-          <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-          <title>{title}</title>
-          <meta name="description" content={description ?? s.intro} />
-          {hidden && <meta name="robots" content="noindex" />}
-          <meta name="theme-color" content="#C2185B" />
-          <meta property="og:site_name" content={NAME} />
-          <meta property="og:title" content={title} />
-          <meta property="og:description" content={description ?? s.intro} />
-          <meta property="og:image" content={origin + image} />
-          <link rel="icon" href="/icon.svg" />
-          <link rel="apple-touch-icon" href="/icon-180.png" />
-          <link rel="manifest" href="/manifest.webmanifest" />
-          <link rel="preload" href="/fonts/shrikhand.woff2" as="font" type="font/woff2" crossorigin="" />
-          <link rel="stylesheet" href={`/shop.css?v=${version}`} />
-          <script src={`/shop.js?v=${version}`} type="module"></script>
-        </head>
-        <body>
-          <a class="skip" href="#main">Skip to the shop</a>
-          {s.away && <p class="notice">{s.away_text}</p>}
-          <header class="top">
-            <a class="logo" href="/" aria-label={`${NAME}, home`}>
-              <img src="/logo.svg" alt="" width="124" height="80" />
-            </a>
-            <nav aria-label="Shop">
-              {Object.values(CRAFTS).map(({ path, name }) => <a href={path} aria-current={at === path ? 'page' : undefined}>{name}</a>)}
-              <a class="wide-only" href="/#lisha">About me</a>
-            </nav>
-            <a class="bag-link" href="/bag">
-              <Icon name="bag" />
-              <span class="sr">Your bag</span>
-              <b data-count hidden></b>
-            </a>
-          </header>
-          <main id="main">{children}</main>
-          <footer>
-            <img src="/logo-white.svg" alt={NAME} width="190" height="122" loading="lazy" />
-            <div>
-              <h2>Good to know</h2>
-              <p>{s.pay_text}</p>
-              <p>{s.returns_text}</p>
-              <p>
-                Delivery is {money(s.delivery)}
-                {s.free_above > 0 && `, and free on orders of ${money(s.free_above)} or more`}.
-              </p>
-              <p><a href="/#lisha">About me</a></p>
-            </div>
-            {(s.telegram || s.seller_name || s.seller_address || s.seller_contact) && <div>
-              <h2>Reach me</h2>
-              {s.telegram && (
-                <p>
-                  <a href={tgLink(s.telegram)}>@{s.telegram}</a> on Telegram. I only ever write from this account.
-                </p>
-              )}
-              {s.seller_name && <p>{s.seller_name}</p>}
-              {s.seller_address && <p>{s.seller_address}</p>}
-              {s.seller_contact && <p>Questions or complaints: {s.seller_contact}</p>}
-            </div>}
-          </footer>
-          <dialog class="sheet" id="added" aria-labelledby="added-title">
-            <button class="round" data-close aria-label="Close"><Icon name="close" /></button>
-            <img alt="" width="96" height="120" />
-            <div>
-              <h2 id="added-title">In your bag</h2>
-              <p></p>
-            </div>
-            <a class="buy" href="/bag" autofocus>See my bag</a>
-            <button class="quiet" data-close>Keep looking</button>
-          </dialog>
-        </body>
-      </html>
-    </>
-  )
-}
 
 /** One short, true line about when and how a piece can be had. */
 const shelfLine = (p: Product, s: Settings) => {
@@ -197,6 +93,7 @@ const HowItWorks = ({ s }: { s: Settings }) => (
 // ---------- Pages ----------
 
 export const shop = new Hono<App>()
+shop.route('/', custom)
 
 shop.get('/', async (c) => {
   const s = c.get('s')
@@ -214,6 +111,7 @@ shop.get('/', async (c) => {
           <h1>{s.headline}</h1>
           <p>{s.intro}</p>
           <a class="buy sun" href="#pieces">Shop now{from && `, from ${money(from)}`}</a>
+          {!s.custom_off && <a class="more" href="/custom">Or tell me your own idea</a>}
         </div>
         {s.hero ? (
           <img class="photo" src={s.hero} srcset={`${small(s.hero)} 640w, ${s.hero} 1600w`} sizes="(min-width: 700px) 46vw, 92vw" alt="" fetchpriority="high" />
@@ -257,13 +155,11 @@ shop.get('/', async (c) => {
         </div>
       </section>
 
-      {s.telegram && (
+      {!s.custom_off && (
         <section class="custom">
           <h2>Want something you cannot see here?</h2>
-          <p>Tell me the colour, the size and the date you need it. I will tell you honestly if I can make it.</p>
-          <a class="buy" href={tgLink(s.telegram, 'Hi Lisha, could you make something for me? ')} target="_blank" rel="noopener">
-            <Icon name="send" /> Ask me on Telegram
-          </a>
+          <p>Send me a photo or just describe it. I will tell you the price and the date, and you pay nothing until you say yes.</p>
+          <a class="buy" href="/custom">Tell me your idea</a>
         </section>
       )}
     </Page>,
@@ -341,12 +237,15 @@ shop.get('/p/:slug', async (c) => {
               )}
               <button class="buy">Add to bag</button>
             </form>
+          ) : p.stock === 0 && !s.custom_off ? (
+            <a class="buy" href={askFor(p)}>Ask for one like it</a>
           ) : s.telegram ? (
             <a class="buy" href={ask(p.stock === 0 ? 'could you make one like' : 'could you tell me if this frees up:')} target="_blank" rel="noopener">
               <Icon name="send" /> {p.stock === 0 ? 'Ask for one like it' : 'Ask me if it frees up'}
             </a>
           ) : null}
 
+          {can && !s.custom_off && <p><a href={askFor(p)}>Want it in another colour or size?</a></p>}
           {can && <ul class="promise">
             <li>{delivery ? `Delivery is ${money(delivery)}, so ${money(p.price + delivery)} in all.` : 'Delivery is free on this piece.'}</li>
             <li>Pay nothing now. You confirm with me on Telegram{s.telegram && `, @${s.telegram}`}.</li>
@@ -411,14 +310,6 @@ const BagLines = ({ bag }: { bag: Bag }) =>
       {bag.total > 0 && <p class="fine">Leaves me in about {plural(bag.days, 'day')} after I confirm.</p>}
     </>
   )
-
-const Field = ({ name, label, hint, error, value, ...input }: { name: string; label: string; hint?: string; error?: string; value?: string; [k: string]: unknown }) => (
-  <p class={error ? 'field bad' : 'field'}>
-    <label for={name}>{label}</label>
-    <input id={name} name={name} value={value} aria-describedby={hint || error ? `${name}-hint` : undefined} aria-invalid={error ? 'true' : undefined} {...input} />
-    {(error || hint) && <small id={`${name}-hint`}>{error ?? hint}</small>}
-  </p>
-)
 
 type Errors = Partial<Record<keyof Buyer | 'form', string>>
 const BagPage = ({ c, b, errors = {} }: { c: Ctx; b?: Buyer; errors?: Errors }) => {
@@ -519,13 +410,15 @@ shop.get('/o/:token', async (c) => {
     c.env.DB.prepare('SELECT * FROM order_events WHERE order_id = (SELECT id FROM orders WHERE token = ?) AND shared = 1 ORDER BY id DESC').bind(token).all<OrderEvent>(),
   ])
   if (!full) return c.notFound()
-  const { order: o, items } = full
+  const { order: o, items, custom: idea } = full
+  // Until it is confirmed, a custom order is only a question and an offer.
+  const asking = idea && (o.status === 'new' || o.status === 'talking') ? idea : null
   const text = buyerMessage(full, new URL(c.req.url).origin)
   const at = stageIndex(o.status)
   const hold = holdState(full)
   const unsent = o.status === 'new' && !o.buyer_sent
 
-  const [title, lead] = ({
+  const [title, lead] = asking ? customWords(o, asking, s) : ({
     new: o.buyer_sent
       ? ['Thank you. Now it is my turn.', `I will look for your message and confirm ${code(o.id)} there. ${s.reply_text}`]
       : ['One step left. Press Send in Telegram.', `Order ${code(o.id)} is saved. I start on it when your message arrives.`],
@@ -534,14 +427,17 @@ shop.get('/o/:token', async (c) => {
     making: ['Your order is on my table.', 'I am making it or packing it right now.'],
     sent: ['Your order is on its way.', o.tracking ? `Tracking: ${o.tracking}` : 'I will share the tracking details in our chat.'],
     delivered: ['Your order has arrived.', 'I would love to see a photo of it in its new home.'],
-    cancelled: ['This order is cancelled.', 'If that is a surprise, write to me on Telegram.'],
+    cancelled: [idea ? 'This request is closed.' : 'This order is cancelled.', 'If that is a surprise, write to me on Telegram.'],
   } as const)[o.status]
 
   return c.html(
-    <Page c={c} title={`Order ${code(o.id)} | ${NAME}`} hidden>
-      <section class="order" data-placed={c.req.query('placed') === undefined ? undefined : '1'}>
+    <Page c={c} title={`${asking ? 'Your idea' : 'Order'} ${code(o.id)} | ${NAME}`} hidden>
+      <section class="order" data-placed={c.req.query('placed') === undefined ? undefined : '1'} data-sent={c.req.query('sent') && '1'}>
+        {c.req.query('changed') !== undefined && asking && <p class="alert" role="alert">This price changed or ended while you were reading. Here is where it stands now.</p>}
         <h1>{title}</h1>
         <p class="lead">{lead}</p>
+        {c.req.query('sent') === 'text' && <p class="alert" role="alert">Your photos did not come through, but the rest did. Please send me the photos in our Telegram chat.</p>}
+        {asking?.quoted_at && <OfferCard o={o} c={asking} s={s} title={items[0].title} origin={new URL(c.req.url).origin} />}
 
         {o.status === 'new' && s.telegram && (
           <div class="handoff">
@@ -555,16 +451,17 @@ shop.get('/o/:token', async (c) => {
             )}
             <details>
               <summary>Telegram did not open?</summary>
-              <p>Copy your order, find <b>@{s.telegram}</b> in Telegram, and paste it there.</p>
-              <button class="quiet" data-copy="#draft"><Icon name="copy" /> Copy my order</button>
+              <p>Copy your {asking ? 'message' : 'order'}, find <b>@{s.telegram}</b> in Telegram, and paste it there.</p>
+              <button class="quiet" data-copy="#draft"><Icon name="copy" /> Copy my {asking ? 'message' : 'order'}</button>
               <pre id="draft">{text}</pre>
             </details>
-            <p class="fine">I only write from @{s.telegram}. If anyone else asks you to pay for this order, it is not me.</p>
+            <p class="fine">I only write from @{s.telegram}. If anyone else asks you to pay for this, it is not me.</p>
+            {asking && <p class="fine">No Telegram? Your idea is safe with me, and I have your phone number.</p>}
           </div>
         )}
-        {o.status !== 'new' && s.telegram && <p><a class="quiet" href={tgLink(s.telegram)} target="_blank" rel="noopener"><Icon name="send" /> Open our chat</a></p>}
+        {o.status !== 'new' && !asking && s.telegram && <p><a class="quiet" href={tgLink(s.telegram)} target="_blank" rel="noopener"><Icon name="send" /> Open our chat</a></p>}
 
-        {at > 0 && (
+        {at > 0 && !asking && (
           <ol class="stages">
             {STAGES.slice(1).map((x, i) => (
               <li class={i + 1 < at ? 'done' : i + 1 === at ? 'now' : ''} aria-current={i + 1 === at ? 'step' : undefined}>{x.buyer}</li>
@@ -584,7 +481,7 @@ shop.get('/o/:token', async (c) => {
           </section>
         )}
 
-        <section class="receipt" aria-label="Your order">
+        {!asking && <section class="receipt" aria-label="Your order">
           <header><b>{code(o.id)}</b><span>{day(o.created_at)}</span></header>
           <ul>
             {items.map((i) => (
@@ -596,7 +493,7 @@ shop.get('/o/:token', async (c) => {
             ))}
           </ul>
           <dl class="bill">
-            <div><dt>Delivery to {o.pincode}</dt><dd>{o.delivery ? money(o.delivery) : 'Free'}</dd></div>
+            <div><dt>{o.pincode ? `Delivery to ${o.pincode}` : 'Delivery'}</dt><dd>{o.delivery ? money(o.delivery) : 'Free'}</dd></div>
             <div class="total"><dt>Total</dt><dd>{money(o.total)}</dd></div>
             {o.paid > 0 && <div><dt>Paid so far</dt><dd>{money(o.paid)}</dd></div>}
           </dl>
@@ -605,8 +502,15 @@ shop.get('/o/:token', async (c) => {
           {hold !== 'none' && (
             <p class="hold">{hold === 'live' ? `Held for you until ${moment(o.hold_until)}.` : 'The hold has ended, so someone else may take these pieces. Message me and I will check.'}</p>
           )}
-        </section>
-        <p class="fine">Keep this page. It always shows where your order is.</p>
+        </section>}
+        {idea && <IdeaCard o={o} c={idea} />}
+        {asking ? (
+          <div class="keep">
+            <p><b>Save this page.</b> {asking.quoted_at ? 'It always shows where your piece is.' : 'Your price will show up here.'}</p>
+            <button class="quiet" data-copy="#here"><Icon name="copy" /> Copy the link</button>
+            <span class="sr" id="here">{`${new URL(c.req.url).origin}/o/${o.token}`}</span>
+          </div>
+        ) : <p class="fine">Keep this page. It always shows where your order is.</p>}
       </section>
     </Page>,
   )

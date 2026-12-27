@@ -1,3 +1,4 @@
+import { small } from './lib'
 import type { Bindings } from './lib'
 
 // Photos live in a public Supabase Storage bucket, so reading needs no key. The secret key only adds and deletes.
@@ -13,12 +14,25 @@ const change = async (env: Bindings, method: string, path: string, type: string,
 
 export const removePhotos = (env: Bindings, names: string[]) => change(env, 'DELETE', '', 'application/json', JSON.stringify({ prefixes: names }))
 
-/** Saves every size of a photo, or none of them. */
-export const savePhotos = async (env: Bindings, files: Record<string, File>) => {
-  const saved = await Promise.all(Object.entries(files).map(([name, file]) => change(env, 'POST', `/${name}`, file.type, file)))
-  if (saved.every(Boolean)) return true
-  if (saved.some(Boolean)) await removePhotos(env, Object.keys(files))
-  return false
+const TYPES: Record<string, string> = { 'image/webp': 'webp', 'image/jpeg': 'jpg' }
+export const isPhoto = (large: unknown, little: unknown) => large instanceof File && little instanceof File && large.type in TYPES && large.type === little.type
+
+/** Checks the first bytes, because anyone can send any file and call it a photo. */
+export const looksLikePhoto = async (file: File) => {
+  const start = String.fromCharCode(...new Uint8Array(await file.slice(0, 12).arrayBuffer()))
+  return file.type === 'image/webp' ? /^RIFF[^]{4}WEBP$/.test(start) : file.type === 'image/jpeg' && start.startsWith('\xff\xd8\xff')
+}
+
+/** The two stored files behind one picture address. */
+export const sizes = (src: string) => [src.slice(5), small(src).slice(5)]
+
+/** Saves both sizes of a photo, or neither. Returns its address, or null. */
+export const savePhoto = async (env: Bindings, large: File, little: File) => {
+  const src = `/img/${crypto.randomUUID()}.${TYPES[large.type]}`
+  const saved = await Promise.all(sizes(src).map((name, i) => change(env, 'POST', `/${name}`, large.type, i ? little : large)))
+  if (saved.every(Boolean)) return src
+  if (saved.some(Boolean)) await removePhotos(env, sizes(src))
+  return null
 }
 
 /** Null when the photo does not exist. */

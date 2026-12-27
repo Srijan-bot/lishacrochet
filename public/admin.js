@@ -1,25 +1,14 @@
+import { shrink } from './photos.js'
+
 const $ = (q, root = document) => root.querySelector(q)
 
-// ---------- Photos: resized here, because phones take 5 MB pictures and buyers are on mobile data ----------
+// ---------- Photos ----------
 
-const toBlob = (canvas, type) => new Promise((ok) => canvas.toBlob(ok, type, 0.82))
-const resize = async (bitmap, longest, type) => {
-  const scale = Math.min(1, longest / Math.max(bitmap.width, bitmap.height))
-  const canvas = document.createElement('canvas')
-  canvas.width = Math.round(bitmap.width * scale)
-  canvas.height = Math.round(bitmap.height * scale)
-  canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height)
-  return toBlob(canvas, type)
-}
 const upload = async (file) => {
-  const bitmap = await createImageBitmap(file)
-  let large = await resize(bitmap, 1600, 'image/webp')
-  // Safari cannot write WebP and quietly returns a PNG, so ask it for a JPEG.
-  const type = large.type === 'image/webp' ? 'image/webp' : 'image/jpeg'
-  if (type === 'image/jpeg') large = await resize(bitmap, 1600, type)
+  const { large, small } = await shrink(file)
   const body = new FormData()
   body.append('large', large, 'large')
-  body.append('small', await resize(bitmap, 640, type), 'small')
+  body.append('small', small, 'small')
   const res = await fetch('/admin/photos', { method: 'POST', body })
   if (res.status === 401) throw new Error('Please sign in again in another tab, then retry.')
   const { src, error } = await res.json().catch(() => ({}))
@@ -66,7 +55,7 @@ for (const box of document.querySelectorAll('[data-photos]')) {
       }
       status.textContent = 'Added. Remember to save.'
     } catch (err) {
-      status.textContent = err.name === 'InvalidStateError' ? 'This photo type cannot be opened here. Try a JPG or PNG.' : err.message
+      status.textContent = err.message
     } finally {
       save.forEach((b) => (b.disabled = false))
     }

@@ -1,5 +1,6 @@
 import { code, day, iso, money, plural } from './lib'
-import type { Bindings, Order, OrderItem, Product, Settings, Status } from './lib'
+import type { Bindings, Custom, Order, OrderItem, Product, Settings, Status } from './lib'
+import { MAKES, ideaMessage } from './requests'
 
 type BagItem = { id: number; choice: string; qty: number }
 /** `max` is how many this line could grow to, counting other lines of the same piece. */
@@ -91,14 +92,17 @@ export const placeOrder = async (db: D1Database, s: Settings, bag: Bag, b: Buyer
 export const TALKING_HOURS = 48
 export const holdUntil = (hours: number) => iso(Date.now() + hours * 3_600_000)
 
-type FullOrder = { order: Order; items: OrderItem[] }
+/** `custom` is null for orders from the bag. */
+type FullOrder = { order: Order; items: OrderItem[]; custom: Custom | null }
 export const getOrder = async (db: D1Database, by: 'id' | 'token', value: string): Promise<FullOrder | null> => {
-  const [orders, items] = await db.batch([
+  const [orders, items, requests] = await db.batch([
     db.prepare(`SELECT * FROM orders WHERE ${by} = ?`).bind(value),
     db.prepare(`SELECT i.*, p.kind FROM order_items i LEFT JOIN products p ON p.id = i.product_id WHERE i.order_id = (SELECT id FROM orders WHERE ${by} = ?) ORDER BY i.id`).bind(value),
+    db.prepare(`SELECT r.*, p.slug AS like_slug FROM requests r LEFT JOIN products p ON p.id = r.like_id AND p.live = 1 WHERE r.order_id = (SELECT id FROM orders WHERE ${by} = ?)`).bind(value),
   ])
   const order = orders.results[0] as Order | undefined
-  return order ? { order, items: items.results as OrderItem[] } : null
+  const custom = requests.results[0] as (Omit<Custom, 'photos'> & { photos: string }) | undefined
+  return order ? { order, items: items.results as OrderItem[], custom: custom ? { ...custom, photos: JSON.parse(custom.photos) } : null } : null
 }
 
 /** Whether pieces are set aside for an order. Pieces made after the order have nothing to hold. */
@@ -108,7 +112,8 @@ export const holdState = ({ order: o, items }: FullOrder) => {
 }
 
 /** What the buyer sends. Plain ASCII where possible: each ₹ costs nine characters of a link's 4,000. */
-export const buyerMessage = ({ order: o, items }: FullOrder, origin: string) => {
+export const buyerMessage = ({ order: o, items, custom }: FullOrder, origin: string) => {
+  if (custom) return ideaMessage(o, custom, origin)
   const rs = (n: number) => `Rs ${n.toLocaleString('en-IN')}`
   const shown = items.slice(0, 10).map((i) => `${i.qty} x ${i.title.slice(0, 60)}${i.choice && ` (${i.choice})`} - ${rs(i.price * i.qty)}`)
   if (items.length > 10) shown.push(`and ${items.length - 10} more`)
@@ -174,16 +179,16 @@ export const setStatus = async (db: D1Database, o: Order, to: Status): Promise<'
 }
 
 /** Messages Lisha can copy into the chat. */
-export const replies = ({ order: o, items }: FullOrder, origin: string) => {
+export const replies = ({ order: o, items }: Pick<FullOrder, 'order' | 'items'>, origin: string) => {
   const first = o.name.split(' ')[0]
   const due = o.total - o.paid
   const what = items.length === 1 ? items[0].title : plural(items.length, 'piece')
-  return [
+  return ([
     ['Confirm and ask for payment', `Hi ${first}, your order ${code(o.id)} is confirmed: ${what}. The total is ${money(o.total)} including delivery. Please send me the full delivery address. I will share my UPI details here in this chat, and only here.`],
     ['Payment received', `Thank you ${first}, I have received your payment for ${code(o.id)}. I will send you a photo before it leaves. You can follow it here: ${origin}/o/${o.token}`],
     ['Ready to send', `${first}, your ${what} is ready and packed.${due > 0 ? ` The balance is ${money(due)}.` : ''}`],
     ['On its way', `${first}, ${code(o.id)} is on its way.${o.tracking ? ` Tracking: ${o.tracking}` : ''}`],
-  ]
+  ] as const).map(([name, text]) => ({ name, text }))
 }
 
 // ---------- Optional alerts to Lisha ----------
@@ -197,14 +202,13 @@ const bot = (env: Bindings, method: string, body: object) =>
 
 export const alertLisha = async (env: Bindings, s: Settings, token: string, phone: string, origin: string) => {
   if (!env.TELEGRAM_BOT_TOKEN || !s.bot_chat) return
-  const { order: o, items } = (await getOrder(env.DB, 'token', token))!
-  const text = [
-    `New order ${code(o.id)}, ${money(o.total)}`,
-    ...items.map((i) => `${i.qty} x ${i.title}${i.choice && ` (${i.choice})`}`),
-    `${o.name}, ${phone}`,
-    'If their message does not arrive, call them.',
-    `${origin}/admin/orders/${o.id}`,
-  ].join('\n')
+  const { order: o, items, custom } = (await getOrder(env.DB, 'token', token))!
+  const news = !custom
+    ? [`New order ${code(o.id)}, ${money(o.total)}`, ...items.map((i) => `${i.qty} x ${i.title}${i.choice && ` (${i.choice})`}`)]
+    : custom.agreed_at
+      ? [`${o.name} said yes to ${code(o.id)}, ${items[0].title}, ${money(o.total)}`]
+      : [`New custom request ${code(o.id)}, ${MAKES[custom.craft].name}`, custom.idea.slice(0, 600)]
+  const text = [...news, `${o.name}, ${phone}`, 'If their message does not arrive, call them.', `${origin}/admin/orders/${o.id}`].join('\n')
   const res = await bot(env, 'sendMessage', { chat_id: s.bot_chat, text })
   if (!res.ok) console.error('Telegram alert failed', res.status, await res.text())
 }

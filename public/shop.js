@@ -38,11 +38,14 @@ const added = ({ title, image }, choice) => {
   void badge.offsetWidth
   badge.classList.add('bump')
 }
-sheet.addEventListener('click', (e) => {
-  if (e.target === sheet || e.target.closest('[data-close]')) sheet.close()
-})
+// A tap outside, on a close button or on a link shuts the menu and the sheet.
+for (const box of document.querySelectorAll('dialog')) {
+  box.addEventListener('click', (e) => (e.target === box || e.target.closest('[data-close], a')) && box.close())
+}
 
 document.addEventListener('click', (e) => {
+  const open = e.target.closest('[data-open]')
+  if (open) $(open.dataset.open).showModal()
   const add = e.target.closest('[data-add]')
   if (add) {
     setQty(Number(add.dataset.add), '', (n) => n + 1)
@@ -132,6 +135,106 @@ if (lines) {
   await refresh()
   $('.bad input', form)?.focus()
 }
+// ---------- Custom order page ----------
+
+const idea = $('#idea')
+const DRAFT = 'idea'
+if (idea) {
+  const { shrink } = await import('./photos.js')
+
+  // What they typed stays on this phone until it is sent, so leaving the page loses nothing.
+  try {
+    for (const [name, value] of JSON.parse(localStorage.getItem(DRAFT)) ?? []) {
+      const field = idea.elements[name]
+      if (field && !field.value) field.value = value
+    }
+  } catch {
+    localStorage.removeItem(DRAFT)
+  }
+  const keep = () => localStorage.setItem(DRAFT, JSON.stringify([...new FormData(idea)].filter(([name, v]) => typeof v === 'string' && v && name !== 'like' && name !== 'website')))
+  idea.addEventListener('input', keep)
+
+  // Tapping a chosen answer again clears it, because all of these can be skipped.
+  let was
+  idea.addEventListener('pointerdown', (e) => (was = e.target.closest('.pick')?.querySelector('[data-clears]:checked')))
+  idea.addEventListener('click', (e) => {
+    if (e.target !== was) return
+    was.checked = false
+    was = null
+    keep()
+  })
+
+  const box = $('[data-ideas]', idea)
+  const status = $('[role=status]', box)
+  const max = Number(box.dataset.max)
+  let shots = []
+  box.hidden = false
+  const show = () => {
+    $('ul', box).replaceChildren(
+      ...shots.map((shot, i) => {
+        const li = document.createElement('li')
+        const remove = Object.assign(document.createElement('button'), { type: 'button', className: 'round', textContent: '×', ariaLabel: `Remove photo ${i + 1}` })
+        remove.onclick = () => {
+          URL.revokeObjectURL(shot.url)
+          shots = shots.filter((x) => x !== shot)
+          show()
+        }
+        li.append(Object.assign(new Image(), { src: shot.url, alt: `Photo ${i + 1}` }), remove)
+        return li
+      }),
+    )
+    $('label', box).hidden = shots.length >= max
+  }
+  $('input', box).addEventListener('change', async (e) => {
+    const files = [...e.target.files]
+    e.target.value = ''
+    status.textContent = files.length ? 'Getting your photos ready…' : ''
+    let problem = files.length > max - shots.length ? `Only ${max} photos fit, so I took the first ones.` : ''
+    for (const file of files.slice(0, max - shots.length)) {
+      try {
+        const shot = await shrink(file)
+        shots.push({ ...shot, url: URL.createObjectURL(shot.small) })
+        show()
+      } catch (err) {
+        problem = err.message
+      }
+    }
+    status.textContent = problem
+  })
+
+  idea.addEventListener('submit', async (e) => {
+    e.preventDefault()
+    const button = $('.buy', idea)
+    button.setAttribute('aria-busy', 'true')
+    const body = new FormData(idea)
+    shots.forEach((shot, i) => {
+      body.append('large', shot.large, `large${i}`)
+      body.append('small', shot.small, `small${i}`)
+    })
+    const sent = $('[data-part=form]')
+    try {
+      const res = await fetch('/custom', { method: 'POST', body })
+      if (res.ok && res.redirected) return location.assign(res.url)
+      // Swap in the parts with messages and leave the photos alone.
+      const page = new DOMParser().parseFromString(await res.text(), 'text/html')
+      const parts = page.querySelectorAll('[data-part]')
+      if (!parts.length) throw new Error(res.status)
+      for (const part of parts) $(`[data-part="${part.dataset.part}"]`)?.replaceWith(part)
+      const wrong = $('.bad input, .bad textarea', idea)
+      if (wrong) wrong.focus()
+      else $('[data-part=form]').scrollIntoView({ block: 'center' })
+    } catch {
+      sent.innerHTML = '<p class="alert" role="alert">That did not go through. Nothing is lost. Check your connection and press Send again.</p>'
+      sent.scrollIntoView({ block: 'center' })
+    }
+    button.removeAttribute('aria-busy')
+  })
+}
+if ($('[data-sent]')) {
+  localStorage.removeItem(DRAFT)
+  history.replaceState(null, '', location.pathname)
+}
+
 // Coming back with the browser's Back button must not show an old bag or a stuck button.
 addEventListener('pageshow', (e) => e.persisted && (lines ? location.reload() : showCount()))
 

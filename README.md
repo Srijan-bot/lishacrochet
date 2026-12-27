@@ -1,6 +1,6 @@
 # Lisha Crocher and painting
 
-A phone-first shop for crochet, paintings and painted decor such as bottles, pots and mugs. Buyers fill a bag on the website and send the order to Lisha on Telegram. Lisha runs everything from the admin at `/admin`: orders, customers, pieces, photos and all the shop's text.
+A phone-first shop for crochet, paintings and painted decor such as bottles, pots and mugs. Buyers fill a bag on the website and send the order to Lisha on Telegram, or send an idea with photos and get a price for a custom piece. Lisha runs everything from the admin at `/admin`: orders, customers, pieces, photos and all the shop's text.
 
 It runs on Cloudflare (one Worker and a D1 database) and keeps its photos in Supabase Storage.
 
@@ -69,6 +69,21 @@ Without this, new orders wait in the admin and in the buyer's own Telegram messa
 | Making and packing, On its way, Delivered | The buyer follows this on their order page | |
 | Cancelled | Pieces go back on sale | Returned |
 
+## Custom orders
+
+People open "Custom order" in the menu, or "Want it in another colour or size?" on a piece. They choose what it is, describe it, add up to four photos and leave a phone number. The request goes to Telegram like any order and shows in the admin with a "Custom" mark.
+
+| Under Today | What to do |
+| --- | --- |
+| Needs your price | Open it, fill in what you will make, the price, the first payment and the date. Then send the message shown there by Telegram or SMS. |
+| Waiting for their yes | Nothing. The buyer presses "Yes, make it" on their page. If they say yes in the chat, press "They said yes in our chat". |
+| Waiting for their payment | When the money is in your account, press "The first payment is here. Confirm". From here it moves like any other order. |
+
+- A price is good for 7 days. Changing it asks the buyer for a new yes.
+- "Close request" also deletes the buyer's photos.
+- For someone who asks on Instagram or in person, press "Add a custom order" under Orders.
+- Starting prices, budgets, the "Good to know" text and the pause switch are in the admin under Shop.
+
 ## Logo
 
 The vector files are in `brand/`: the full logo, the round mark and the app icon, in colour, white and one colour. `telegram-photo.png` is ready to use as the Telegram profile picture.
@@ -79,15 +94,18 @@ To change the small line under the name, for example to "Crochet and painting":
 npm run logo -- "Crochet and painting"
 ```
 
-That updates every logo file. Change the name in page titles in `src/shop.tsx` (`NAME`) and `public/manifest.webmanifest`.
+That updates every logo file. Change the name in page titles in `src/layout.tsx` (`NAME`) and `public/manifest.webmanifest`.
 
 ## For developers
 
 | Path | What is in it |
 | --- | --- |
 | `src/shop.tsx` | Storefront pages |
+| `src/custom.tsx` | The custom order page, and its part of the buyer's page |
+| `src/layout.tsx` | Header, menu, footer and form fields shared by the shop pages |
 | `src/admin.tsx` | Admin pages |
 | `src/orders.ts` | Prices, stock, holds, order stages, Telegram messages |
+| `src/requests.ts` | Custom orders: saving ideas and photos, prices, the buyer's yes, messages |
 | `src/photos.ts` | Saving, reading and deleting photos in Supabase |
 | `src/auth.ts` | Admin sign-in |
 | `src/lib.ts` | Types, settings and small helpers |

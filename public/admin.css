@@ -80,9 +80,13 @@ section details { border-top: 1px solid var(--line); }
 .tag.confirmed, .tag.making { background: #d8efe3; }
 .tag.sent, .tag.delivered { background: var(--leaf); color: #fff; }
 .tag.due { background: var(--blush); }
+.tag.custom { background: var(--ink); color: #fff; }
+.idea { font-size: 1.1875rem; }
+.shots { display: flex; flex-wrap: wrap; gap: 10px; }
+.shots img { width: 110px; aspect-ratio: 4 / 5; height: auto; object-fit: cover; border-radius: 10px; display: block; }
 .facts div { display: flex; justify-content: space-between; gap: 20px; padding: 6px 0; }
-.facts dt { color: var(--soft); flex: none; }
-.facts dd { text-align: right; }
+.facts dt { color: var(--soft); }
+.facts dd { min-width: min-content; text-align: right; }
 .log li { display: flex; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
 .log small { display: block; color: var(--soft); }
 .log img { border-radius: 6px; }
