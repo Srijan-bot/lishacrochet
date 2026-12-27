@@ -9,7 +9,8 @@ import { after, before, test } from 'node:test'
 
 const PORT = 8799
 const SITE = `http://localhost:${PORT}`
-const KEY = 'test-key-for-local-tests-only'
+const EMAIL = 'lisha@example.com'
+const PASSWORD = ' only for tests '
 const wrangler = 'node_modules/wrangler/bin/wrangler.js'
 const store = mkdtempSync(join(tmpdir(), 'lisha-test-'))
 let server
@@ -26,6 +27,11 @@ const storage = createServer(async (req, res) => {
   const body = Buffer.concat(chunks)
   const [, open, name] = req.url.match(/^\/storage\/v1\/object\/(public\/)?products\/?(.*)$/) ?? []
   const answer = (status, headers = {}, data = '') => res.writeHead(status, headers).end(data)
+  if (req.url === '/auth/v1/token?grant_type=password' && req.headers.apikey === PHOTO_KEY) {
+    const { email, password } = JSON.parse(body)
+    // Anyone can have an account here, as in a real project with sign-ups open.
+    return password === PASSWORD ? answer(200, {}, JSON.stringify({ user: { email } })) : answer(400, {}, '{"error_code":"invalid_credentials"}')
+  }
   if (req.method === 'GET' && open) {
     const photo = photos.get(name)
     if (!photo) return answer(400, {}, '{"statusCode":"404","code":"NoSuchKey"}')
@@ -43,7 +49,7 @@ before(async () => {
   execFileSync(process.execPath, [wrangler, 'd1', 'migrations', 'apply', 'DB', '--local', '--persist-to', store], { stdio: 'pipe' })
   server = spawn(process.execPath, [
     wrangler, 'dev', '--port', String(PORT), '--inspector-port', '9339', '--persist-to', store,
-    '--var', `ADMIN_KEY:${KEY}`, '--var', 'SESSION_KEY:another-long-value-for-tests', '--var', 'TELEGRAM_BOT_TOKEN:',
+    '--var', `ADMIN_EMAIL:${EMAIL}`, '--var', 'TELEGRAM_BOT_TOKEN:',
     '--var', `SUPABASE_URL:http://127.0.0.1:${storage.address().port}`, '--var', `SUPABASE_KEY:${PHOTO_KEY}`,
   ])
   let log = ''
@@ -54,7 +60,7 @@ before(async () => {
     assert.ok(i < 60, `The server did not start.\n${log}`)
     await new Promise((ok) => setTimeout(ok, 500))
   }
-  const res = await post('/admin/login', { key: KEY })
+  const res = await post('/admin/login', { email: 'Lisha@Example.com', password: PASSWORD })
   assert.equal(res.status, 303)
   cookie = res.headers.get('set-cookie').split(';')[0]
   await openShop()
@@ -188,14 +194,17 @@ test('the admin is locked, and other websites cannot use it', async () => {
   const get = await fetch(`${SITE}/admin/orders`, { redirect: 'manual' })
   assert.equal(get.headers.get('location'), '/admin/login?to=%2Fadmin%2Forders')
   assert.equal((await post('/admin/shop', { headline: 'x' }, noCookie)).status, 401)
-  assert.equal((await post('/admin/login', { key: 'wrong' }, noCookie)).status, 401)
+  assert.equal((await post('/admin/login', { email: EMAIL, password: 'wrong' }, noCookie)).status, 401)
+  const stranger = await post('/admin/login', { email: 'stranger@example.com', password: PASSWORD }, noCookie)
+  assert.equal(stranger.status, 401)
+  assert.equal(stranger.headers.get('set-cookie'), null)
   assert.equal((await post('/admin/shop', { headline: 'x' }, { cookie: cookie.replace(/.$/, (c) => (c === '0' ? '1' : '0')) })).status, 401)
   assert.equal((await post('/admin/shop', { headline: 'x' }, { origin: 'https://example.com' })).status, 403)
-  const next = await post('/admin/login', { key: KEY, to: '//example.com' }, noCookie)
+  const next = await post('/admin/login', { email: EMAIL, password: PASSWORD, to: '//example.com' }, noCookie)
   assert.equal(next.headers.get('location'), '/admin')
   const same = { 'cf-connecting-ip': '10.9.9.9' }
   let last
-  for (let i = 0; i < 8; i++) last = await post('/admin/login', { key: 'wrong' }, { ...noCookie, ...same })
+  for (let i = 0; i < 8; i++) last = await post('/admin/login', { email: EMAIL, password: 'wrong' }, { ...noCookie, ...same })
   assert.ok((await last.text()).includes('Too many tries'))
 })
 

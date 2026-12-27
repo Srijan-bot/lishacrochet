@@ -15,11 +15,11 @@ npm run samples
 npm run dev
 ```
 
-Open http://localhost:8787 for the shop and http://localhost:8787/admin for the admin. The admin key is the `ADMIN_KEY` line in the `.dev.vars` file, which `npm run setup` creates.
+Open http://localhost:8787 for the shop and http://localhost:8787/admin for the admin. To use the admin here, fill in `ADMIN_EMAIL` and `SUPABASE_KEY` (steps 4 and 6 below) in the `.dev.vars` file, which `npm run setup` creates.
 
 `npm run samples` adds ten example pieces, all marked "Sample". You can remove them with one button under Pieces.
 
-To add photos on this computer too, put the Supabase secret key (step 4 below) in `.dev.vars` as `SUPABASE_KEY=...`. Those photos go to the same bucket as the live shop's.
+Photos you add on this computer go to the same bucket as the live shop's.
 
 ## Put it online
 
@@ -28,18 +28,16 @@ To add photos on this computer too, put the Supabase secret key (step 4 below) i
 3. Create the tables: `npm run migrate`
 4. Connect the photos. They go into the public Supabase bucket `products`, set under `vars` in `wrangler.jsonc`. In Supabase, open Settings, API Keys and copy a secret key (it starts with `sb_secret_`). Then run `npx wrangler secret put SUPABASE_KEY` and paste it. This key can read and change everything in the Supabase project, so never put it in a file that goes to GitHub.
 5. Publish: push to GitHub. The `lishacrochet` Worker is connected to the repository and publishes every push to `main`. To publish from this computer instead, run `npm run deploy`.
-6. Set the two keys. Each must be at least 20 characters, and different from the ones in `.dev.vars`:
-   - `npx wrangler secret put ADMIN_KEY` is the key Lisha signs in with. Save it in a password manager.
-   - `npx wrangler secret put SESSION_KEY` can be any long random text. Nobody types it again.
-7. Open `/admin` on the new address and follow the list called "Before you open the shop". Ordering stays closed until a Telegram username is saved.
+6. Choose who runs the shop. In Supabase, open Authentication, Users and add a user with a password. Then run `npx wrangler secret put ADMIN_EMAIL` and type that user's email. No other user can open the admin.
+7. Open `/admin` on the new address, sign in with that email and password, and follow the list called "Before you open the shop". Ordering stays closed until a Telegram username is saved.
 
 To use your own domain, open the Worker in the Cloudflare dashboard and add it under Settings, Domains & Routes.
 
-Changing either key signs every device out.
+A device stays signed in for 60 days. Changing `ADMIN_EMAIL` or `SUPABASE_KEY` signs every device out; changing only the password does not.
 
 If you add a file to `migrations/`, run `npm run migrate` before you push. Publishing does not change the database.
 
-Supabase pauses free projects after about a week with little activity, and every photo stops loading until you press Resume in its dashboard. It emails a warning about a week before. Only its paid plan rules this out.
+Supabase pauses free projects after about a week with little activity, and every photo and the admin sign-in stop working until you press Resume in its dashboard. It emails a warning about a week before. Only its paid plan rules this out.
 
 ## Get a Telegram alert for every order (optional)
 

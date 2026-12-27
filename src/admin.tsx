@@ -69,12 +69,12 @@ const Thumb = ({ src }: { src: string }) =>
 
 // ---------- Sign in ----------
 
-const Login = ({ c, to, error }: { c: Ctx; to: string; error?: string }) => (
+const Login = ({ c, to, email, error }: { c: Ctx; to: string; email?: string; error?: string }) => (
   <Page c={c} title="Hello Lisha">
     <form method="post" action="/admin/login" class="stack">
       <input type="hidden" name="to" value={to} />
-      <input type="text" name="username" value="lisha" autocomplete="username" hidden />
-      <Text name="key" label="Your admin key" type="password" autocomplete="current-password" required autofocus />
+      <Text name="email" label="Email" type="email" value={email} autocomplete="username" required autofocus />
+      <Text name="password" label="Password" type="password" autocomplete="current-password" required />
       {error && <p class="said" role="alert">{error}</p>}
       <button>Sign in</button>
     </form>
@@ -86,14 +86,17 @@ admin.get('/login', (c) => c.html(<Login c={c} to={localPath(c.req.query('to'))}
 admin.post('/login', async (c) => {
   const f = await fields(c)
   const to = localPath(f('to'))
-  const problem = await signIn(c, f('key', 500))
+  const { password } = await c.req.parseBody()
+  const problem = await signIn(c, f('email', 200), typeof password === 'string' ? password : '')
   if (!problem) return c.redirect(to, 303)
   const error = {
-    wrong: 'That key is not right. Check it and try again.',
+    wrong: 'That email or password is not right. Check both and try again.',
     slow: 'Too many tries. Wait a minute, then try again.',
-    setup: 'ADMIN_KEY and SESSION_KEY must each be at least 20 characters. See the README.',
+    unconfirmed: 'This email is not confirmed in Supabase yet. Confirm the user there, then try again.',
+    down: 'Supabase did not accept the request. Check the SUPABASE_KEY secret, and that the project is not paused.',
+    setup: 'ADMIN_EMAIL or SUPABASE_KEY is not set yet. See "Put it online" in the README.',
   }[problem]
-  return c.html(<Login c={c} to={to} error={error} />, 401)
+  return c.html(<Login c={c} to={to} email={f('email', 200)} error={error} />, 401)
 })
 
 admin.use(requireAdmin)

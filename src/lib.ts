@@ -5,11 +5,11 @@ export type Bindings = {
 
   LOGIN_LIMIT: RateLimit
   ORDER_LIMIT: RateLimit
-  ADMIN_KEY: string
-  SESSION_KEY: string
+  /** The one Supabase user who may open the admin. */
+  ADMIN_EMAIL?: string
   SUPABASE_URL: string
   SUPABASE_BUCKET: string
-  /** Needed to add and delete photos. */
+  /** Needed to sign in, and to add and delete photos. */
   SUPABASE_KEY?: string
   /** Optional. When set, Lisha gets a Telegram message for every new order. */
   TELEGRAM_BOT_TOKEN?: string
