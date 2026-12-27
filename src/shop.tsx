@@ -33,6 +33,7 @@ type PageProps = { c: Ctx; title: string; description?: string; image?: string; 
 const Page = ({ c, title, description, image = '/share.png', at, hidden, children }: PageProps) => {
   const s = c.get('s')
   const origin = new URL(c.req.url).origin
+  const version = c.env.VERSION.id.slice(0, 8)
   return (
     <>
       {raw('<!DOCTYPE html>')}
@@ -52,8 +53,8 @@ const Page = ({ c, title, description, image = '/share.png', at, hidden, childre
           <link rel="apple-touch-icon" href="/icon-180.png" />
           <link rel="manifest" href="/manifest.webmanifest" />
           <link rel="preload" href="/fonts/shrikhand.woff2" as="font" type="font/woff2" crossorigin="" />
-          <link rel="stylesheet" href="/shop.css" />
-          <script src="/shop.js" type="module"></script>
+          <link rel="stylesheet" href={`/shop.css?v=${version}`} />
+          <script src={`/shop.js?v=${version}`} type="module"></script>
         </head>
         <body>
           <a class="skip" href="#main">Skip to the shop</a>

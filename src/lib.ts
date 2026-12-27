@@ -2,6 +2,7 @@ import type { Context } from 'hono'
 
 export type Bindings = {
   DB: D1Database
+  VERSION: WorkerVersionMetadata
 
   LOGIN_LIMIT: RateLimit
   ORDER_LIMIT: RateLimit

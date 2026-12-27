@@ -282,6 +282,10 @@ test('samples fill the shop, turn real with her own photo, and go away for good'
   const yellow = (await buy([{ id: Number(await idOf('Flower garden bottle')), qty: 1, choice: 'Yellow' }])).headers.get('location')
   assert.ok((await page(yellow)).includes('/samples/gardenyellow-s.webp'))
 
+  // The version in the address makes browsers fetch new styles after every update.
+  const [, css] = bottle.match(/href="(\/shop\.css\?v=\w{8})"/)
+  assert.equal((await fetch(SITE + css)).headers.get('content-type'), 'text/css; charset=utf-8')
+
   // Removing a sample that someone ordered while testing really deletes it, and the order stays readable.
   const lamp = await idOf('Painted diyas, set of four')
   const order = (await buy([{ id: Number(lamp), qty: 2, choice: 'Warm' }])).headers.get('location')
