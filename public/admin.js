@@ -76,9 +76,16 @@ for (const box of document.querySelectorAll('[data-photos]')) {
 
 // ---------- Small helpers ----------
 
-document.addEventListener('submit', (e) => {
-  const ask = e.target.dataset.confirm
-  if (ask && !confirm(ask)) e.preventDefault()
+document.addEventListener('submit', async (e) => {
+  const form = e.target
+  if (form.dataset.confirm && !confirm(form.dataset.confirm)) return e.preventDefault()
+  // Removing one row from a list leaves the rest of the page where it is.
+  const row = form.closest('.rows li')
+  if (!row) return
+  e.preventDefault()
+  const res = await fetch(form.action, { method: 'POST', body: new FormData(form) }).catch(() => null)
+  if (res?.ok) row.remove()
+  else location.reload()
 })
 document.addEventListener('click', async (e) => {
   const button = e.target.closest('[data-copy]')

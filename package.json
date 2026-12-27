@@ -7,7 +7,8 @@
   },
   "scripts": {
     "setup": "node scripts/setup.mjs && wrangler d1 migrations apply DB --local",
-    "samples": "wrangler d1 execute DB --local --file seed/samples.sql",
+    "samples": "node seed/samples.mjs && wrangler d1 execute DB --local --file .wrangler/samples.sql",
+    "samples:live": "node seed/samples.mjs && wrangler d1 execute DB --remote --file .wrangler/samples.sql",
     "dev": "wrangler dev",
     "check": "wrangler types && tsc --noEmit",
     "test": "node --test tests/*.test.mjs",

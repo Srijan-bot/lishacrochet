@@ -1,11 +1,12 @@
 // Runs the real Worker on a throwaway local database. Nothing here touches Cloudflare or your own local data.
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
+import { samples, sql } from '../seed/samples.mjs'
 
 const PORT = 8799
 const SITE = `http://localhost:${PORT}`
@@ -47,6 +48,9 @@ const storage = createServer(async (req, res) => {
 before(async () => {
   await new Promise((ok) => storage.listen(0, '127.0.0.1', ok))
   execFileSync(process.execPath, [wrangler, 'd1', 'migrations', 'apply', 'DB', '--local', '--persist-to', store], { stdio: 'pipe' })
+  // Twice in one go, because loading the samples again must not double them.
+  writeFileSync(join(store, 'samples.sql'), sql + sql)
+  execFileSync(process.execPath, [wrangler, 'd1', 'execute', 'DB', '--local', '--persist-to', store, '--file', join(store, 'samples.sql')], { stdio: 'pipe' })
   server = spawn(process.execPath, [
     wrangler, 'dev', '--port', String(PORT), '--inspector-port', '9339', '--persist-to', store,
     '--var', `ADMIN_EMAIL:${EMAIL}`, '--var', 'TELEGRAM_BOT_TOKEN:',
@@ -82,7 +86,12 @@ const post = (path, data, headers = {}) => {
   const body = data instanceof FormData || data instanceof Blob ? data : new URLSearchParams(data)
   return fetch(SITE + path, { method: 'POST', redirect: 'manual', body, headers: { origin: SITE, cookie, 'cf-connecting-ip': `10.0.0.${++visitor}`, ...headers } })
 }
-const page = async (path) => (await fetch(SITE + path, { headers: { cookie } })).text()
+const page = async (path) => {
+  const html = await (await fetch(SITE + path, { headers: { cookie } })).text()
+  // Without it, browsers fall back to layout rules from the 1990s.
+  assert.ok(html.startsWith('<!DOCTYPE html>'), path)
+  return html
+}
 
 const openShop = (more = {}) => post('/admin/shop', { telegram: '@lisha_test_shop', delivery: '80', free_above: '1500', hold_hours: '12', headline: 'Hello', occasions: 'Birthday', ...more })
 const addPiece = async (title, more = {}) => {
@@ -95,6 +104,11 @@ let phones = 9800000000
 const buy = (items, more = {}) =>
   post('/order', { name: 'Asha Rao', phone: String(++phones), pincode: '560001', items: JSON.stringify(items), ...more })
 const lastOrder = async () => (await page('/admin/orders')).match(/\/admin\/orders\/(\d+)/)[1]
+const sendPhoto = (type = 'image/webp') => {
+  const body = new FormData()
+  for (const size of ['large', 'small']) body.append(size, new Blob([`picture ${size}`], { type }), size)
+  return post('/admin/photos', body)
+}
 const move = (id, from, to) => post(`/admin/orders/${id}/status`, { from, to })
 const stockOf = async (title) => (await page('/admin/pieces')).split(`<b>${title}</b><small>`)[1].split('</small>')[0]
 
@@ -209,13 +223,8 @@ test('the admin is locked, and other websites cannot use it', async () => {
 })
 
 test('photos upload, load from the cache, and stay while an order shows them', async () => {
-  const send = (type) => {
-    const body = new FormData()
-    for (const size of ['large', 'small']) body.append(size, new Blob([`picture ${size}`], { type }), size)
-    return post('/admin/photos', body)
-  }
-  assert.equal((await send('image/svg+xml')).status, 400)
-  const { src } = await (await send('image/webp')).json()
+  assert.equal((await sendPhoto('image/svg+xml')).status, 400)
+  const { src } = await (await sendPhoto()).json()
   const first = await fetch(SITE + src)
   assert.equal(first.headers.get('content-type'), 'image/webp')
   await first.text()
@@ -224,7 +233,7 @@ test('photos upload, load from the cache, and stay while an order shows them', a
   for (const path of ['/img/missing.webp', '/img/..%2F..%2Fbucket', '/img/notes.txt']) assert.equal((await fetch(SITE + path)).status, 404)
 
   storageWorks = false
-  const failed = await send('image/webp')
+  const failed = await sendPhoto()
   assert.equal(failed.status, 502)
   assert.match((await failed.json()).error, /did not accept/)
   storageWorks = true
@@ -236,7 +245,7 @@ test('photos upload, load from the cache, and stay while an order shows them', a
   assert.equal((await fetch(SITE + src)).status, 200)
   assert.match((await post(`/admin/pieces/${p.id}/remove`, {})).headers.get('location'), /said=used/)
 
-  const loose = await (await send('image/webp')).json()
+  const loose = await (await sendPhoto()).json()
   const q = await addPiece('No orders', { images: JSON.stringify([loose.src]) })
   assert.equal(photos.has(loose.src.slice(5)), true)
   await post(`/admin/pieces/${q.id}/remove`, {})
@@ -250,4 +259,46 @@ test("a buyer's words are shown as text, never as code", async () => {
   assert.ok(!(await page(res.headers.get('location'))).includes('<script>x'))
   const admin = await page(`/admin/orders/${await lastOrder()}`)
   assert.ok(!admin.includes('<script>x') && !admin.includes('<img src=x>'))
+})
+
+test('a painted bottle gets its own shelf and keeps its kind when edited', async () => {
+  const p = await addPiece('Blue bottle', { craft: 'decor', kind: 'stock', stock: '2' })
+  assert.ok((await page('/shop/decor')).includes('Blue bottle'))
+  assert.ok(!(await page('/shop/paintings')).includes('Blue bottle'))
+  assert.match(await page(`/admin/pieces/${p.id}`), /value="decor" name="craft" checked/)
+})
+
+// The last test, because it empties the shop of samples.
+test('samples fill the shop, turn real with her own photo, and go away for good', async () => {
+  const rows = async (show) => [...(await page(`/admin/pieces?show=${show}`)).matchAll(/<li[^>]*><a href="\/admin\/pieces\/(\d+)"[^]*?<b>([^<]+)<\/b>/g)].map(([, id, title]) => ({ id, title }))
+  const idOf = async (title) => (await rows('samples')).find((r) => r.title === title).id
+  assert.equal((await rows('samples')).length, samples.length)
+  for (const name of new Set(samples.flatMap((p) => p.pics))) for (const size of ['', '-s']) assert.ok(existsSync(`public/samples/${name}${size}.webp`), name)
+  const bottle = await page('/p/flower-garden-bottle')
+  assert.equal(bottle.match(/id="pic-\d"/g).length, 3)
+  assert.equal(bottle.match(/name="choice"/g).length, 3)
+
+  // One photo per choice, so the order shows the yellow bottle and not the first one.
+  const yellow = (await buy([{ id: Number(await idOf('Flower garden bottle')), qty: 1, choice: 'Yellow' }])).headers.get('location')
+  assert.ok((await page(yellow)).includes('/samples/gardenyellow-s.webp'))
+
+  // Removing a sample that someone ordered while testing really deletes it, and the order stays readable.
+  const lamp = await idOf('Painted diyas, set of four')
+  const order = (await buy([{ id: Number(lamp), qty: 2, choice: 'Warm' }])).headers.get('location')
+  assert.match((await post(`/admin/pieces/${lamp}/remove`, {})).headers.get('location'), /said=removed/)
+  assert.equal((await fetch(`${SITE}/p/painted-diyas-set-of-four`)).status, 404)
+  assert.ok((await page(order)).includes('Painted diyas, set of four'))
+
+  const save = (id, title, images) => post(`/admin/pieces/${id}`, { title, price: '650', craft: 'decor', kind: 'one', live: '1', images: JSON.stringify(images) })
+  const jar = await idOf('Stained glass jar lantern')
+  await save(jar, 'Stained glass jar lantern', ['/samples/lantern.webp'])
+  assert.ok((await rows('samples')).some((r) => r.id === jar), 'a new price alone keeps it a sample')
+  const { src } = await (await sendPhoto()).json()
+  await save(jar, 'My own jar', ['/samples/lantern.webp', src])
+  const mine = await page('/p/my-own-jar')
+  assert.ok(mine.includes(src) && !mine.includes('lantern.webp') && !mine.includes('This is a sample piece'))
+
+  await post('/admin/pieces/remove-samples', {})
+  assert.equal((await rows('samples')).length, 0)
+  assert.deepEqual((await rows('decor')).map((r) => r.title), ['Blue bottle', 'My own jar'])
 })

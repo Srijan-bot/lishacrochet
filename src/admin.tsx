@@ -1,8 +1,9 @@
 import { Hono } from 'hono'
+import { raw } from 'hono/html'
 import type { Child } from 'hono/jsx'
 import { pairingWord, requireAdmin, signIn, signOut } from './auth'
-import { DEFAULTS, cleanHandle, code, day, fields, moment, money, plural, saveSettings, slugify, small, tgLink, today } from './lib'
-import type { App, Bindings, Ctx, Customer, Order, OrderEvent, Product, Settings, Status } from './lib'
+import { CRAFTS, DEFAULTS, cleanHandle, code, day, fields, moment, money, plural, saveSettings, slugify, small, tgLink, today } from './lib'
+import type { App, Bindings, Craft, Ctx, Customer, Order, OrderEvent, Product, Settings, Status } from './lib'
 import { SOLD, STAGES, TALKING_HOURS, findChat, getOrder, holdState, holdUntil, moves, replies, setStatus, stageIndex, statusName } from './orders'
 import { removePhotos, savePhotos } from './photos'
 
@@ -11,34 +12,37 @@ export const admin = new Hono<App>()
 const Page = ({ c, title, at, back, children }: { c: Ctx; title: string; at?: string; back?: string; children: Child }) => {
   const said = c.req.query('said')
   return (
-    <html lang="en-IN">
-      <head>
-        <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-        <meta name="robots" content="noindex" />
-        <title>{title} | Lisha admin</title>
-        <link rel="icon" href="/icon.svg" />
-        <link rel="apple-touch-icon" href="/icon-180.png" />
-        <link rel="stylesheet" href="/admin.css" />
-        <script src="/admin.js" type="module"></script>
-      </head>
-      <body class={at ? '' : 'bare'}>
-        {at && (
-          <nav class="tabs" aria-label="Admin">
-            <a class="mark" href="/" target="_blank"><img src="/icon.svg" alt="Open the shop" width="40" height="40" /></a>
-            {[['/admin', 'Today'], ['/admin/orders', 'Orders'], ['/admin/pieces', 'Pieces'], ['/admin/people', 'People'], ['/admin/shop', 'Shop']].map(([href, label]) => (
-              <a href={href} aria-current={at === label ? 'page' : undefined}>{label}</a>
-            ))}
-          </nav>
-        )}
-        <main>
-          {back && <a class="back" href={back}>Back</a>}
-          <h1>{title}</h1>
-          {said && <p class="said" role="status">{SAID[said] ?? 'Saved.'}</p>}
-          {children}
-        </main>
-      </body>
-    </html>
+    <>
+      {raw('<!DOCTYPE html>')}
+      <html lang="en-IN">
+        <head>
+          <meta charset="utf-8" />
+          <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+          <meta name="robots" content="noindex" />
+          <title>{title} | Lisha admin</title>
+          <link rel="icon" href="/icon.svg" />
+          <link rel="apple-touch-icon" href="/icon-180.png" />
+          <link rel="stylesheet" href="/admin.css" />
+          <script src="/admin.js" type="module"></script>
+        </head>
+        <body class={at ? '' : 'bare'}>
+          {at && (
+            <nav class="tabs" aria-label="Admin">
+              <a class="mark" href="/" target="_blank"><img src="/icon.svg" alt="Open the shop" width="40" height="40" /></a>
+              {[['/admin', 'Today'], ['/admin/orders', 'Orders'], ['/admin/pieces', 'Pieces'], ['/admin/people', 'People'], ['/admin/shop', 'Shop']].map(([href, label]) => (
+                <a href={href} aria-current={at === label ? 'page' : undefined}>{label}</a>
+              ))}
+            </nav>
+          )}
+          <main>
+            {back && <a class="back" href={back}>Back</a>}
+            <h1>{title}</h1>
+            {said && <p class="said" role="status">{SAID[said] ?? 'Saved.'}</p>}
+            {children}
+          </main>
+        </body>
+      </html>
+    </>
   )
 }
 
@@ -160,7 +164,7 @@ admin.get('/', async (c) => {
     !s.telegram && 'Add your Telegram username. Ordering stays closed until you do.',
     !s.about_image && 'Add a photo of yourself or your hands at work. Buyers trust a face.',
     !(s.seller_name && s.seller_contact) && 'Add your name and a contact for questions and complaints.',
-    samples! > 0 && `Replace the ${plural(samples!, 'sample piece')} with your own photos.`,
+    samples! > 0 && `Replace or remove the ${plural(samples!, 'sample piece')} under Pieces.`,
   ].filter(Boolean)
   return c.html(
     <Page c={c} title="Today" at="Today">
@@ -395,17 +399,35 @@ const dropPhoto = async (env: Bindings, src: string) => {
 
 const KINDS = { one: 'Only one exists', stock: 'Ready, I have a few', made: 'I make it after the order' }
 
+const SHOW: Record<string, { name: string; where: string }> = {
+  '': { name: 'All', where: '1' },
+  samples: { name: 'Samples', where: 'sample = 1' },
+  ...Object.fromEntries(Object.entries(CRAFTS).map(([craft, { name }]) => [craft, { name, where: `craft = '${craft}'` }])),
+  sold: { name: 'Sold', where: "kind != 'made' AND stock = 0" },
+  hidden: { name: 'Hidden', where: 'live = 0' },
+}
+
 admin.get('/pieces', async (c) => {
-  const { results } = await c.env.DB.prepare('SELECT * FROM shelf ORDER BY id DESC').all<Product>()
+  const show = c.req.query('show') ?? ''
+  const [{ results }, samples] = await Promise.all([
+    c.env.DB.prepare(`SELECT * FROM shelf WHERE ${SHOW[show]?.where ?? '1'} ORDER BY id DESC`).all<Product>(),
+    c.env.DB.prepare('SELECT 1 FROM products WHERE sample = 1 LIMIT 1').first(),
+  ])
   return c.html(
     <Page c={c} title="Pieces" at="Pieces">
       <a class="btn main" href="/admin/pieces/new">Add a piece</a>
-      {results.some((p) => p.sample) && (
-        <form method="post" action="/admin/pieces/remove-samples" data-confirm="Remove every sample piece? Your own pieces stay."><button class="btn">Remove the sample pieces</button></form>
+      <nav class="chips" aria-label="Filter pieces">
+        {Object.entries(SHOW).map(([v, { name }]) => <a href={v ? `/admin/pieces?show=${v}` : '/admin/pieces'} aria-current={v === show ? 'page' : undefined}>{name}</a>)}
+      </nav>
+      {samples && (
+        <div class="samples">
+          <p>Pieces marked Sample are examples. Open one and add your own photo to make it real, or remove it here.</p>
+          <form method="post" action="/admin/pieces/remove-samples" data-confirm="Remove every sample piece? Your own pieces stay."><button class="btn danger">Remove all samples</button></form>
+        </div>
       )}
       <ul class="rows">
         {results.map((p) => (
-          <li><a href={`/admin/pieces/${p.id}`}>
+          <li class={p.sample ? 'split' : undefined}><a href={`/admin/pieces/${p.id}`}>
             <Thumb src={p.image} />
             <span>
               <b>{p.title}</b>
@@ -413,10 +435,12 @@ admin.get('/pieces', async (c) => {
               <small>{!p.live && <i class="tag">Hidden</i>}{!!p.featured && <i class="tag confirmed">Favourite</i>}{!!p.sample && <i class="tag due">Sample</i>}</small>
             </span>
             <span class="end"><b>{money(p.price)}</b></span>
-          </a></li>
+          </a>{!!p.sample && (
+            <form method="post" action={`/admin/pieces/${p.id}/remove`} data-confirm={`Remove the sample "${p.title}"?`}><button class="btn danger" aria-label={`Remove ${p.title}`}>Remove</button></form>
+          )}</li>
         ))}
       </ul>
-      {!results.length && <p class="empty">No pieces yet. Add your first one with a photo, a name and a price.</p>}
+      {!results.length && <p class="empty">{show ? 'No pieces here.' : 'No pieces yet. Add your first one with a photo, a name and a price.'}</p>}
     </Page>,
   )
 })
@@ -434,6 +458,7 @@ const loadPiece = async (db: D1Database, id: number) => {
 const PieceForm = ({ c, p, images, occasions, error }: { c: Ctx; p: Partial<Product>; images: string[]; occasions: Occasion[]; error?: string }) => (
   <Page c={c} title={p.id ? p.title! : 'Add a piece'} at="Pieces" back="/admin/pieces">
     {error && <p class="said bad" role="alert">{error}</p>}
+    {!!p.sample && <p class="samples">This is a sample. Add your own photo and save, and it becomes a real piece: the sample pictures and the Sample mark go away. Change the name, price and story to match yours.</p>}
     <form method="post" action={`/admin/pieces/${p.id ?? 'new'}`} class="stack">
       <Photos name="images" label="Add photos" value={images} />
       <p class="hint">Three photos work best: the whole piece, one in your hand to show the size, and one close up.</p>
@@ -441,7 +466,7 @@ const PieceForm = ({ c, p, images, occasions, error }: { c: Ctx; p: Partial<Prod
       <Text name="price" label="Price in rupees" value={p.price} required inputmode="numeric" />
       <fieldset class="picks">
         <legend>What is it?</legend>
-        {[['crochet', 'Crochet'], ['painting', 'Painting']].map(([v, t]) => <Tick type="radio" name="craft" value={v} checked={(p.craft ?? 'crochet') === v} label={t} />)}
+        {Object.entries({ crochet: 'Crochet', painting: 'Painting', decor: 'Painted bottle, pot or other thing' }).map(([v, t]) => <Tick type="radio" name="craft" value={v} checked={(p.craft ?? 'crochet') === v} label={t} />)}
       </fieldset>
       <fieldset class="picks">
         <legend>How many are there?</legend>
@@ -462,6 +487,7 @@ const PieceForm = ({ c, p, images, occasions, error }: { c: Ctx; p: Partial<Prod
         <summary>Let the buyer choose a colour or type</summary>
         <Text name="option_name" label="What do they choose?" value={p.option_name} placeholder="Colour" />
         <Text name="option_values" label="Choices, with commas between" value={p.option_values} placeholder="Pink, Yellow, White" />
+          <p class="hint">Add one photo for each choice, in the same order, and buyers see the photo of what they pick.</p>
       </details>
       <fieldset class="picks">
         <legend>Good for</legend>
@@ -489,12 +515,12 @@ admin.get('/pieces/:id{[0-9]+}', async (c) => {
   return p ? c.html(<PieceForm c={c} p={p} images={images} occasions={occasions} />) : c.notFound()
 })
 
-/** Deletes the matching pieces and their photos, but only hides those that are part of an order. Returns true if any were hidden. */
+/** Deletes the matching pieces and their photos. A real piece in an order is only hidden; samples always go. Returns true if any were hidden. */
 const removePieces = async (env: Bindings, where: 'sample = ?' | 'id = ?', value: number) => {
   const { results: photos } = await env.DB.prepare(`SELECT src FROM product_images WHERE product_id IN (SELECT id FROM products WHERE ${where})`).bind(value).all<{ src: string }>()
   const [, hidden] = await env.DB.batch([
-    env.DB.prepare(`DELETE FROM products WHERE ${where} AND NOT EXISTS (SELECT 1 FROM order_items i WHERE i.product_id = products.id)`).bind(value),
-    env.DB.prepare(`UPDATE products SET live = 0, sample = 0 WHERE ${where}`).bind(value),
+    env.DB.prepare(`DELETE FROM products WHERE ${where} AND (sample = 1 OR NOT EXISTS (SELECT 1 FROM order_items i WHERE i.product_id = products.id))`).bind(value),
+    env.DB.prepare(`UPDATE products SET live = 0 WHERE ${where}`).bind(value),
   ])
   for (const { src } of photos) await dropPhoto(env, src)
   return hidden.meta.changes > 0
@@ -505,6 +531,12 @@ admin.post('/pieces/remove-samples', async (c) => {
 })
 admin.post('/pieces/:id{[0-9]+}/remove', async (c) => back(c, '/admin/pieces', (await removePieces(c.env, 'id = ?', Number(c.req.param('id')))) ? 'used' : 'removed'))
 
+const freeSlug = async (db: D1Database, title: string) => {
+  const slug = slugify(title)
+  const taken = await db.prepare('SELECT 1 FROM products WHERE slug = ?').bind(slug).first()
+  return taken ? `${slug}-${crypto.randomUUID().slice(0, 4)}` : slug
+}
+
 admin.post('/pieces/:id{new|[0-9]+}', async (c) => {
   const db = c.env.DB
   const id = Number(c.req.param('id')) || 0
@@ -512,9 +544,12 @@ admin.post('/pieces/:id{new|[0-9]+}', async (c) => {
   if (id && !old.p) return c.notFound()
   const kind = (f('kind') in KINDS ? f('kind') : 'one') as Product['kind']
   const picked = [body.occasions ?? []].flat().map(Number)
-  const images = pictures(f('images', 4000))
+  const shown = pictures(f('images', 4000))
+  // Her own photos push the sample pictures out. With none of those left, the piece is real.
+  const own = shown.filter((src) => src.startsWith('/img/'))
+  const images = own.length ? own : shown
   const p = {
-    title: f('title', 80), craft: f('craft') === 'painting' ? 'painting' : 'crochet', price: whole(f('price')), kind,
+    title: f('title', 80), craft: (f('craft') in CRAFTS ? f('craft') : 'crochet') as Craft, price: whole(f('price')), kind,
     stock: kind === 'made' ? 0 : kind === 'one' ? (f('sold') ? 0 : 1) : whole(f('stock')),
     days: whole(f('days')), hours: Number(f('hours')) || null, size: f('size'), materials: f('materials'), care: f('care'),
     description: f('description', 2000), option_name: f('option_name', 40), option_values: f('option_values', 300),
@@ -522,21 +557,19 @@ admin.post('/pieces/:id{new|[0-9]+}', async (c) => {
   }
   if (!p.title || p.price < 1) {
     const occasions = old.occasions.map((o) => ({ ...o, picked: picked.includes(o.id) ? 1 : 0 }))
-    const kept = { ...p, id: id || undefined, slug: old.p?.slug } as Partial<Product>
+    const kept = { ...p, id: id || undefined, slug: old.p?.slug, sample: old.p?.sample } as Partial<Product>
     return c.html(<PieceForm c={c} p={kept} images={images} occasions={occasions} error="A piece needs a name and a price." />, 400)
   }
 
   const cols = Object.keys(p)
   let pieceId = id
-  if (id) {
-    // Saving new photos over a sample turns it into a real piece.
-    const real = !images.some((src) => src.startsWith('/samples/'))
-    await db.prepare(`UPDATE products SET ${cols.map((k) => `${k} = ?`).join(', ')}${real ? ', sample = 0' : ''} WHERE id = ?`).bind(...Object.values(p), id).run()
+  if (old.p) {
+    const sample = old.p.sample && images.some((src) => src.startsWith('/samples/')) ? 1 : 0
+    // A sample that turns real gets an address that fits its new name. Real pieces keep theirs, so shared links go on working.
+    const slug = old.p.sample && !sample && p.title !== old.p.title ? await freeSlug(db, p.title) : old.p.slug
+    await db.prepare(`UPDATE products SET slug = ?, sample = ?, ${cols.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).bind(slug, sample, ...Object.values(p), id).run()
   } else {
-    const base = slugify(p.title)
-    const taken = await db.prepare('SELECT 1 FROM products WHERE slug = ?').bind(base).first()
-    const slug = taken ? `${base}-${crypto.randomUUID().slice(0, 4)}` : base
-    const row = await db.prepare(`INSERT INTO products (slug, ${cols.join(', ')}) VALUES (?${', ?'.repeat(cols.length)}) RETURNING id`).bind(slug, ...Object.values(p)).first<{ id: number }>()
+    const row = await db.prepare(`INSERT INTO products (slug, ${cols.join(', ')}) VALUES (?${', ?'.repeat(cols.length)}) RETURNING id`).bind(await freeSlug(db, p.title), ...Object.values(p)).first<{ id: number }>()
     pieceId = row!.id
   }
   await db.batch([

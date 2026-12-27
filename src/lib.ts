@@ -17,11 +17,19 @@ export type Bindings = {
 export type App = { Bindings: Bindings; Variables: { s: Settings } }
 export type Ctx = Context<App>
 
+/** What Lisha makes. The key is stored with each piece; the rest is what buyers see. */
+export const CRAFTS = {
+  crochet: { path: '/shop/crochet', name: 'Crochet', heading: 'Crochet' },
+  painting: { path: '/shop/paintings', name: 'Paintings', heading: 'Paintings' },
+  decor: { path: '/shop/decor', name: 'Decor', heading: 'Painted bottles, pots and more' },
+}
+export type Craft = keyof typeof CRAFTS
+
 export type Product = {
   id: number
   slug: string
   title: string
-  craft: 'crochet' | 'painting'
+  craft: Craft
   price: number
   kind: 'one' | 'stock' | 'made'
   stock: number
@@ -78,7 +86,7 @@ export const DEFAULTS = {
   telegram: '',
   bot_chat: '',
   headline: 'Crocheted and painted by me, Lisha.',
-  intro: 'Flowers that never wilt, soft little friends, and small paintings for your wall.',
+  intro: 'Flowers that never wilt, soft little friends, small paintings, and bottles painted by hand.',
   hero: '',
   about: 'I crochet and I paint. Every piece in this shop passes through my hands before it reaches yours, and every message is answered by me.',
   about_image: '',

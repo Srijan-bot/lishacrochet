@@ -1,9 +1,9 @@
 import { Hono } from 'hono'
 import { raw } from 'hono/html'
 import type { Child } from 'hono/jsx'
-import { STAGES, alertLisha, buyerMessage, choices, daysFor, deliveryFor, getOrder, holdState, placeOrder, priceBag, readBag, stageIndex } from './orders'
+import { STAGES, alertLisha, buyerMessage, choices, daysFor, deliveryFor, getOrder, holdState, photoAt, placeOrder, priceBag, readBag, stageIndex } from './orders'
 import type { Bag, Buyer } from './orders'
-import { cleanPhone, code, day, fields, isDate, iso, moment, money, plural, small, tgLink, today } from './lib'
+import { CRAFTS, cleanPhone, code, day, fields, isDate, iso, moment, money, plural, small, tgLink, today } from './lib'
 import type { App, Ctx, OrderEvent, Product, Settings } from './lib'
 
 const NAME = 'Lisha Crocher and painting'
@@ -33,81 +33,83 @@ type PageProps = { c: Ctx; title: string; description?: string; image?: string; 
 const Page = ({ c, title, description, image = '/share.png', at, hidden, children }: PageProps) => {
   const s = c.get('s')
   const origin = new URL(c.req.url).origin
-  const nav = [['/shop/crochet', 'Crochet'], ['/shop/paintings', 'Paintings'], ['/#lisha', 'About me']]
   return (
-    <html lang="en-IN">
-      <head>
-        <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-        <title>{title}</title>
-        <meta name="description" content={description ?? s.intro} />
-        {hidden && <meta name="robots" content="noindex" />}
-        <meta name="theme-color" content="#C2185B" />
-        <meta property="og:site_name" content={NAME} />
-        <meta property="og:title" content={title} />
-        <meta property="og:description" content={description ?? s.intro} />
-        <meta property="og:image" content={origin + image} />
-        <link rel="icon" href="/icon.svg" />
-        <link rel="apple-touch-icon" href="/icon-180.png" />
-        <link rel="manifest" href="/manifest.webmanifest" />
-        <link rel="preload" href="/fonts/shrikhand.woff2" as="font" type="font/woff2" crossorigin="" />
-        <link rel="stylesheet" href="/shop.css" />
-        <script src="/shop.js" type="module"></script>
-      </head>
-      <body>
-        <a class="skip" href="#main">Skip to the shop</a>
-        {s.away && <p class="notice">{s.away_text}</p>}
-        <header class="top">
-          <a class="logo" href="/" aria-label={`${NAME}, home`}>
-            <img src="/logo.svg" alt="" width="124" height="80" />
-          </a>
-          <nav aria-label="Shop">
-            {nav.map(([href, label]) => (
-              <a href={href} aria-current={at === href ? 'page' : undefined}>{label}</a>
-            ))}
-          </nav>
-          <a class="bag-link" href="/bag">
-            <Icon name="bag" />
-            <span class="sr">Your bag</span>
-            <b data-count hidden></b>
-          </a>
-        </header>
-        <main id="main">{children}</main>
-        <footer>
-          <img src="/logo-white.svg" alt={NAME} width="190" height="122" loading="lazy" />
-          <div>
-            <h2>Good to know</h2>
-            <p>{s.pay_text}</p>
-            <p>{s.returns_text}</p>
-            <p>
-              Delivery is {money(s.delivery)}
-              {s.free_above > 0 && `, and free on orders of ${money(s.free_above)} or more`}.
-            </p>
-          </div>
-          {(s.telegram || s.seller_name || s.seller_address || s.seller_contact) && <div>
-            <h2>Reach me</h2>
-            {s.telegram && (
+    <>
+      {raw('<!DOCTYPE html>')}
+      <html lang="en-IN">
+        <head>
+          <meta charset="utf-8" />
+          <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+          <title>{title}</title>
+          <meta name="description" content={description ?? s.intro} />
+          {hidden && <meta name="robots" content="noindex" />}
+          <meta name="theme-color" content="#C2185B" />
+          <meta property="og:site_name" content={NAME} />
+          <meta property="og:title" content={title} />
+          <meta property="og:description" content={description ?? s.intro} />
+          <meta property="og:image" content={origin + image} />
+          <link rel="icon" href="/icon.svg" />
+          <link rel="apple-touch-icon" href="/icon-180.png" />
+          <link rel="manifest" href="/manifest.webmanifest" />
+          <link rel="preload" href="/fonts/shrikhand.woff2" as="font" type="font/woff2" crossorigin="" />
+          <link rel="stylesheet" href="/shop.css" />
+          <script src="/shop.js" type="module"></script>
+        </head>
+        <body>
+          <a class="skip" href="#main">Skip to the shop</a>
+          {s.away && <p class="notice">{s.away_text}</p>}
+          <header class="top">
+            <a class="logo" href="/" aria-label={`${NAME}, home`}>
+              <img src="/logo.svg" alt="" width="124" height="80" />
+            </a>
+            <nav aria-label="Shop">
+              {Object.values(CRAFTS).map(({ path, name }) => <a href={path} aria-current={at === path ? 'page' : undefined}>{name}</a>)}
+              <a class="wide-only" href="/#lisha">About me</a>
+            </nav>
+            <a class="bag-link" href="/bag">
+              <Icon name="bag" />
+              <span class="sr">Your bag</span>
+              <b data-count hidden></b>
+            </a>
+          </header>
+          <main id="main">{children}</main>
+          <footer>
+            <img src="/logo-white.svg" alt={NAME} width="190" height="122" loading="lazy" />
+            <div>
+              <h2>Good to know</h2>
+              <p>{s.pay_text}</p>
+              <p>{s.returns_text}</p>
               <p>
-                <a href={tgLink(s.telegram)}>@{s.telegram}</a> on Telegram. I only ever write from this account.
+                Delivery is {money(s.delivery)}
+                {s.free_above > 0 && `, and free on orders of ${money(s.free_above)} or more`}.
               </p>
-            )}
-            {s.seller_name && <p>{s.seller_name}</p>}
-            {s.seller_address && <p>{s.seller_address}</p>}
-            {s.seller_contact && <p>Questions or complaints: {s.seller_contact}</p>}
-          </div>}
-        </footer>
-        <dialog class="sheet" id="added" aria-labelledby="added-title">
-          <button class="round" data-close aria-label="Close"><Icon name="close" /></button>
-          <img alt="" width="96" height="120" />
-          <div>
-            <h2 id="added-title">In your bag</h2>
-            <p></p>
-          </div>
-          <a class="buy" href="/bag" autofocus>See my bag</a>
-          <button class="quiet" data-close>Keep looking</button>
-        </dialog>
-      </body>
-    </html>
+              <p><a href="/#lisha">About me</a></p>
+            </div>
+            {(s.telegram || s.seller_name || s.seller_address || s.seller_contact) && <div>
+              <h2>Reach me</h2>
+              {s.telegram && (
+                <p>
+                  <a href={tgLink(s.telegram)}>@{s.telegram}</a> on Telegram. I only ever write from this account.
+                </p>
+              )}
+              {s.seller_name && <p>{s.seller_name}</p>}
+              {s.seller_address && <p>{s.seller_address}</p>}
+              {s.seller_contact && <p>Questions or complaints: {s.seller_contact}</p>}
+            </div>}
+          </footer>
+          <dialog class="sheet" id="added" aria-labelledby="added-title">
+            <button class="round" data-close aria-label="Close"><Icon name="close" /></button>
+            <img alt="" width="96" height="120" />
+            <div>
+              <h2 id="added-title">In your bag</h2>
+              <p></p>
+            </div>
+            <a class="buy" href="/bag" autofocus>See my bag</a>
+            <button class="quiet" data-close>Keep looking</button>
+          </dialog>
+        </body>
+      </html>
+    </>
   )
 }
 
@@ -145,11 +147,11 @@ const Grid = ({ list, s, eager = 0 }: { list: Product[]; s: Settings; eager?: nu
 // Ready pieces first, then her favourites, then the newest.
 const ORDER = 'ORDER BY available > 0 DESC, featured DESC, id DESC'
 
-type Filter = { path: string; name: string; heading: string; where: string; bind?: number }
+type Query = { where: string; bind?: number }
+type Filter = Query & { path: string; name: string; heading: string }
 const FILTERS: Filter[] = [
   { path: '/shop', name: 'Everything', heading: 'Everything I have made', where: '1' },
-  { path: '/shop/crochet', name: 'Crochet', heading: 'Crochet', where: "craft = 'crochet'" },
-  { path: '/shop/paintings', name: 'Paintings', heading: 'Paintings', where: "craft = 'painting'" },
+  ...Object.entries(CRAFTS).map(([craft, x]) => ({ ...x, where: `craft = '${craft}'` })),
   { path: '/shop/under-500', name: 'Under ₹500', heading: 'Little things under ₹500', where: 'price < 500' },
   { path: '/shop/ready', name: 'Ready now', heading: 'Ready to send now', where: "kind != 'made' AND available > 0" },
 ]
@@ -169,7 +171,7 @@ const loadFilters = async (db: D1Database): Promise<Filter[]> => {
     })),
   ]
 }
-const listPieces = async (db: D1Database, f: Filter, limit = 200) => {
+const listPieces = async (db: D1Database, f: Query, limit = 200) => {
   const q = db.prepare(`SELECT * FROM shelf WHERE live = 1 AND ${f.where} ${ORDER} LIMIT ${limit}`)
   return (await (f.bind === undefined ? q : q.bind(f.bind)).all<Product>()).results
 }
@@ -197,10 +199,11 @@ export const shop = new Hono<App>()
 
 shop.get('/', async (c) => {
   const s = c.get('s')
-  const [filters, pieces, paintings, from] = await Promise.all([
+  const [filters, pieces, paintings, decor, from] = await Promise.all([
     loadFilters(c.env.DB),
-    listPieces(c.env.DB, FILTERS[1], 8),
-    listPieces(c.env.DB, FILTERS[2], 8),
+    listPieces(c.env.DB, { where: "craft = 'crochet'" }, 8),
+    listPieces(c.env.DB, { where: "craft = 'painting' AND kind = 'one'" }, 8),
+    listPieces(c.env.DB, { where: "craft = 'decor'" }, 8),
     c.env.DB.prepare('SELECT MIN(price) AS n FROM shelf WHERE live = 1 AND available > 0').first<number>('n'),
   ])
   return c.html(
@@ -220,7 +223,7 @@ shop.get('/', async (c) => {
 
       <section class="band" id="pieces">
         <h2>On my table right now</h2>
-        <Chips list={filters.slice(3)} at="" />
+        <Chips list={filters.slice(1)} at="" />
         {pieces.length ? <Grid list={pieces} s={s} eager={2} /> : <p class="empty">New pieces are on the way. Come back soon.</p>}
         <a class="more" href="/shop">See everything</a>
       </section>
@@ -230,6 +233,15 @@ shop.get('/', async (c) => {
           <h2>Paintings, and only one of each</h2>
           <p>I paint each canvas once, by hand. None of these are prints.</p>
           <ul class="rail" tabindex={0} aria-label="Paintings">{paintings.map((p) => <Card p={p} s={s} />)}</ul>
+        </section>
+      )}
+
+      {decor.length > 0 && (
+        <section class="band">
+          <h2>{CRAFTS.decor.heading}</h2>
+          <p>Old glass, clay and wood that I paint and seal by hand.</p>
+          <Grid list={decor} s={s} />
+          <a class="more" href={CRAFTS.decor.path}>See all painted decor</a>
         </section>
       )}
 
@@ -289,13 +301,13 @@ shop.get('/p/:slug', async (c) => {
   const delivery = deliveryFor(s, p.price)
   const facts: [string, string][] = [
     ['Size', p.size],
-    [p.craft === 'painting' ? 'Made with' : 'Yarn and filling', p.materials],
+    [p.craft === 'crochet' ? 'Yarn and filling' : 'Made with', p.materials],
     ['Time on my table', p.hours ? `About ${plural(p.hours, 'hour')}` : ''],
     ['Care', p.care],
   ]
   const ask = (text: string) => tgLink(s.telegram, `Hi Lisha, ${text} "${p.title}"? ${new URL(c.req.url).origin}/p/${p.slug}`)
   return c.html(
-    <Page c={c} title={`${p.title} | ${NAME}`} description={p.description.slice(0, 160) || undefined} image={pics[0]} at={p.craft === 'painting' ? '/shop/paintings' : '/shop/crochet'}>
+    <Page c={c} title={`${p.title} | ${NAME}`} description={p.description.slice(0, 160) || undefined} image={pics[0]} at={CRAFTS[p.craft].path}>
       <article class="piece">
         <div class="gallery">
           <ul class={p.craft} tabindex={pics.length > 1 ? 0 : undefined} aria-label="Photos">
@@ -323,7 +335,7 @@ shop.get('/p/:slug', async (c) => {
               {options.length > 0 && (
                 <fieldset>
                   <legend>{p.option_name || 'Choose one'}</legend>
-                  {options.map((o, i) => <label class="pick"><input type="radio" name="choice" value={o} checked={i === 0} /><span>{o}</span></label>)}
+                  {options.map((o, i) => <label class="pick"><input type="radio" name="choice" value={o} checked={i === 0} data-pic={`#pic-${photoAt(options, pics, o)}`} /><span>{o}</span></label>)}
                 </fieldset>
               )}
               <button class="buy">Add to bag</button>
@@ -370,7 +382,7 @@ const BagLines = ({ bag }: { bag: Bag }) =>
       <ul class="lines">
         {bag.lines.map((l) => (
           <li class={l.ok ? '' : 'gone'} data-line={l.id} data-choice={l.choice} data-qty={l.qty}>
-            {l.p.image && <img src={small(l.p.image)} alt="" width="76" height="95" />}
+            {l.image && <img src={small(l.image)} alt="" width="76" height="95" />}
             <div>
               <a href={`/p/${l.p.slug}`}>{l.p.title}</a>
               {l.choice && <small>{l.choice}</small>}

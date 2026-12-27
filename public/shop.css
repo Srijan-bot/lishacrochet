@@ -56,6 +56,7 @@ button { cursor: pointer; }
 /* On phones the tagline would be too small to read, so the header shows only the name. */
 .logo img { width: 92px; aspect-ratio: 124 / 60; object-fit: cover; object-position: top; }
 .top nav { display: flex; }
+.top nav .wide-only { display: none; }
 .top nav a, .bag-link { display: flex; align-items: center; min-height: 48px; padding: 0 9px; text-decoration: none; font-weight: 550; white-space: nowrap; }
 .top nav a[aria-current], .top nav a:hover { text-decoration: underline; text-decoration-thickness: 3px; text-decoration-color: var(--pink); text-underline-offset: 7px; }
 .bag-link { position: relative; padding: 0 10px; margin-right: -10px; }
@@ -238,7 +239,7 @@ pre { margin: 12px 0 0; padding: 14px; background: var(--blush); border-radius: 
 @media (min-width: 700px) {
   h1 { font-size: 2.8rem; } h2 { font-size: 2.2rem; }
   .logo img { width: 140px; aspect-ratio: auto; }
-  .top nav a { padding: 0 16px; }
+  .top nav a, .top nav .wide-only { display: flex; padding: 0 16px; }
   .hero { grid-template-columns: 1.05fr 1fr; align-items: center; gap: 30px; padding-top: 10px; }
   .hero > div { padding: 40px 0; }
   .hero p { font-size: 1.375rem; max-width: 24em; }
@@ -259,6 +260,7 @@ pre { margin: 12px 0 0; padding: 14px; background: var(--blush); border-radius: 
 @media (min-width: 700px) and (max-width: 1000px) { .hero h1 { font-size: 3.4rem; } footer { grid-template-columns: 1fr 1fr; } }
 @media (min-width: 1000px) { .grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 @media (max-width: 380px) { .logo img { width: 78px; } .top nav a { padding: 0 7px; font-size: 1rem; } }
+@media (max-width: 340px) { .logo img { width: 66px; } .top nav a { padding: 0 6px; font-size: .9375rem; } }
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
   @view-transition { navigation: none; }

@@ -3,7 +3,7 @@ import type { Bindings, Order, OrderItem, Product, Settings, Status } from './li
 
 type BagItem = { id: number; choice: string; qty: number }
 /** `max` is how many this line could grow to, counting other lines of the same piece. */
-type BagLine = BagItem & { p: Product; ok: boolean; max: number }
+type BagLine = BagItem & { p: Product; image: string; ok: boolean; max: number }
 export type Bag = { lines: BagLine[]; subtotal: number; delivery: number; total: number; days: number }
 
 export const readBag = (json: string): BagItem[] => {
@@ -22,15 +22,20 @@ export const readBag = (json: string): BagItem[] => {
 }
 
 export const choices = (p: Product) => p.option_values.split(',').map((v) => v.trim()).filter(Boolean)
+/** With exactly one photo per choice, in the same order, each choice has its own photo. */
+export const photoAt = (options: string[], pics: string[], choice: string) => (options.length === pics.length ? Math.max(0, options.indexOf(choice)) : 0)
 export const daysFor = (p: Product, s: Settings) => p.days + (p.kind === 'made' ? s.extra_days : 0)
 export const deliveryFor = (s: Settings, subtotal: number) => (s.free_above > 0 && subtotal >= s.free_above ? 0 : s.delivery)
 
 /** Looks up live prices and stock. The browser only ever sends ids and quantities. */
 export const priceBag = async (db: D1Database, s: Settings, items: BagItem[]): Promise<Bag> => {
   const { results } = await db
-    .prepare('SELECT * FROM shelf WHERE live = 1 AND id IN (SELECT value FROM json_each(?))')
+    .prepare(
+      `SELECT s.*, (SELECT json_group_array(src) FROM (SELECT src FROM product_images WHERE product_id = s.id ORDER BY sort, id)) AS pics
+       FROM shelf s WHERE live = 1 AND id IN (SELECT value FROM json_each(?))`,
+    )
     .bind(JSON.stringify(items.map((i) => i.id)))
-    .all<Product>()
+    .all<Product & { pics: string }>()
   const left = new Map(results.map((p) => [p.id, p.available]))
   const lines = items.flatMap((i) => {
     const p = results.find((r) => r.id === i.id)
@@ -39,7 +44,9 @@ export const priceBag = async (db: D1Database, s: Settings, items: BagItem[]): P
     const qty = Math.min(i.qty, spare)
     left.set(p.id, spare - qty)
     const options = choices(p)
-    return [{ ...i, choice: options.length ? (options.includes(i.choice) ? i.choice : options[0]) : '', qty: qty || i.qty, p, ok: qty > 0, max: 0 }]
+    const pics: string[] = JSON.parse(p.pics)
+    const choice = options.includes(i.choice) ? i.choice : options[0] ?? ''
+    return [{ ...i, choice, image: pics[photoAt(options, pics, choice)] ?? '', qty: qty || i.qty, p, ok: qty > 0, max: 0 }]
   })
   for (const l of lines) l.max = Math.min(10, l.qty + left.get(l.id)!)
   const good = lines.filter((l) => l.ok)
@@ -56,7 +63,7 @@ export type Buyer = { name: string; phone: string; pincode: string; needed_by: s
  */
 export const placeOrder = async (db: D1Database, s: Settings, bag: Bag, b: Buyer): Promise<string | null> => {
   const token = crypto.randomUUID().replaceAll('-', '')
-  const items = JSON.stringify(bag.lines.filter((l) => l.ok).map((l) => ({ id: l.p.id, qty: l.qty, choice: l.choice })))
+  const items = JSON.stringify(bag.lines.filter((l) => l.ok).map((l) => ({ id: l.p.id, qty: l.qty, choice: l.choice, image: l.image })))
   const inStock = `NOT EXISTS (
     SELECT 1 FROM json_each(?1) j JOIN shelf s ON s.id = j.value ->> 'id'
     GROUP BY s.id HAVING SUM(j.value ->> 'qty') > s.available)`
@@ -73,7 +80,7 @@ export const placeOrder = async (db: D1Database, s: Settings, bag: Bag, b: Buyer
     db
       .prepare(
         `INSERT INTO order_items (order_id, product_id, title, choice, image, price, qty)
-         SELECT o.id, s.id, s.title, j.value ->> 'choice', s.image, s.price, j.value ->> 'qty'
+         SELECT o.id, s.id, s.title, j.value ->> 'choice', j.value ->> 'image', s.price, j.value ->> 'qty'
          FROM json_each(?1) j JOIN shelf s ON s.id = j.value ->> 'id' JOIN orders o ON o.token = ?2`,
       )
       .bind(items, token),

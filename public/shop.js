@@ -66,13 +66,27 @@ const copyText = async (button, source) => {
   setTimeout(() => (label.textContent = button.dataset.label), 3000)
 }
 
+// Moves the photo strip without jumping the page.
+const showPic = (id) => {
+  const pic = $(id)
+  pic?.parentElement.scrollTo({ left: pic.offsetLeft - pic.parentElement.offsetLeft })
+}
+$('.gallery nav')?.addEventListener('click', (e) => {
+  const link = e.target.closest('a')
+  if (!link) return
+  e.preventDefault()
+  showPic(link.getAttribute('href'))
+})
+
 const buy = $('[data-buy]')
 if (buy) {
+  buy.addEventListener('change', (e) => e.target.dataset.pic && showPic(e.target.dataset.pic))
   buy.addEventListener('submit', (e) => {
     e.preventDefault()
     const choice = new FormData(buy).get('choice') || ''
     setQty(Number(buy.dataset.buy), choice, (n) => n + 1)
-    added(buy.dataset, choice)
+    const thumb = $(`.gallery nav a[href="${$('[name=choice]:checked', buy)?.dataset.pic}"] img`)
+    added({ title: buy.dataset.title, image: thumb?.src ?? buy.dataset.image }, choice)
   })
   const bar = $('.buybar')
   $('[data-buybar]').addEventListener('click', () => buy.requestSubmit())
@@ -83,15 +97,6 @@ if (buy) {
 const chips = $('.chips')
 const chosen = $('.chips [aria-current]')
 if (chosen) chips.scrollLeft = chosen.offsetLeft - (chips.clientWidth - chosen.clientWidth) / 2
-
-// Thumbnails move the photo strip without jumping the page.
-$('.gallery nav')?.addEventListener('click', (e) => {
-  const link = e.target.closest('a')
-  if (!link) return
-  e.preventDefault()
-  const pic = $(link.getAttribute('href'))
-  pic.parentElement.scrollTo({ left: pic.offsetLeft - pic.parentElement.offsetLeft })
-})
 
 // ---------- Bag page ----------
 

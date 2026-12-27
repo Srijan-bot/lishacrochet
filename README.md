@@ -1,6 +1,6 @@
 # Lisha Crocher and painting
 
-A phone-first shop for crochet and paintings. Buyers fill a bag on the website and send the order to Lisha on Telegram. Lisha runs everything from the admin at `/admin`: orders, customers, pieces, photos and all the shop's text.
+A phone-first shop for crochet, paintings and painted decor such as bottles, pots and mugs. Buyers fill a bag on the website and send the order to Lisha on Telegram. Lisha runs everything from the admin at `/admin`: orders, customers, pieces, photos and all the shop's text.
 
 It runs on Cloudflare (one Worker and a D1 database) and keeps its photos in Supabase Storage.
 
@@ -17,9 +17,21 @@ npm run dev
 
 Open http://localhost:8787 for the shop and http://localhost:8787/admin for the admin. To use the admin here, fill in `ADMIN_EMAIL` and `SUPABASE_KEY` (steps 4 and 6 below) in the `.dev.vars` file, which `npm run setup` creates.
 
-`npm run samples` adds ten example pieces, all marked "Sample". You can remove them with one button under Pieces.
+`npm run samples` adds 68 example pieces, all marked "Sample". The next section says how to replace or remove them.
 
 Photos you add on this computer go to the same bucket as the live shop's.
+
+## Sample pieces
+
+The samples let you try the shop before your own photos are ready. They come from `seed/samples.mjs`: 29 crochet pieces, 17 paintings and 22 painted bottles, pots and other things.
+
+In the admin, open Pieces:
+
+- **Replace one:** open it, add your own photo, change the name, price and story, and save. The sample pictures and the "Sample" mark go away.
+- **Remove one:** press Remove next to it.
+- **Remove all:** press "Remove all samples". Your own pieces stay, and test orders keep the name and price of what was ordered.
+
+`npm run samples:live` puts them in the live shop, and `npm run samples` in the one on this computer. Running it again brings back removed samples and changes nothing else.
 
 ## Put it online
 
@@ -81,8 +93,10 @@ That updates every logo file. Change the name in page titles in `src/shop.tsx` (
 | `src/lib.ts` | Types, settings and small helpers |
 | `public/` | Styles, browser scripts, fonts, logo, sample art |
 | `migrations/` | Database tables |
+| `seed/samples.mjs` | The sample pieces |
+| `scripts/art/` | Code that draws the sample pictures: crochet, paintings and decor |
 | `reports/`, `research_notes/` | The buyer and design research behind the shop |
 
 - `npm run check` checks the types.
 - `npm test` runs the whole shop against a temporary database.
-- `npm run art` redraws the hero flowers and the sample pictures.
+- `npm run art` redraws the hero flowers and the sample pictures. Add names to redraw only those: `npm run art -- tulips lantern`.
