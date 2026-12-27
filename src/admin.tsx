@@ -3,7 +3,7 @@ import { raw } from 'hono/html'
 import type { Child } from 'hono/jsx'
 import { googleReady, googleReturn, pairingWord, requireAdmin, signIn, signOut } from './auth'
 import { connectBot, startLink, tell, tellUpdate } from './bot'
-import { CRAFTS, DEFAULTS, cleanHandle, cleanPhone, cleanUpi, day, fields, isDate, isOpen, moment, money, plural, saveSettings, slugify, small, tgLink, today } from './lib'
+import { CRAFTS, DEFAULTS, cleanEmail, cleanHandle, cleanInstagram, cleanPhone, cleanUpi, day, fields, isDate, isOpen, moment, money, plural, saveSettings, slugify, small, tgLink, today } from './lib'
 import type { App, Bindings, Craft, Ctx, Custom, Customer, Order, OrderEvent, Product, Settings, Status } from './lib'
 import { PAYING, SOLD, STAGES, STEPS, UNTIL_CHECKED, addEvent, dueNow, getOrder, holdState, holdUntil, listOrders, moves, open as notConfirmed, owed, rowStep, setStatus, stageIndex, stepOf } from './orders'
 import type { FullOrder, Row, Step } from './orders'
@@ -984,6 +984,8 @@ admin.get('/shop', async (c) => {
         <Text name="city" label="Your city" value={s.city} />
 
         <h2>At the bottom of every page</h2>
+        <Text name="instagram" label="Instagram" value={s.instagram} hint="Your username or the link to your page." />
+        <Text name="email" label="Email" value={s.email} type="email" hint="Your bot's Telegram link shows next to these." />
         <Text name="seller_name" label="Your name or business name" value={s.seller_name} />
         <Text name="seller_address" label="Address" value={s.seller_address} />
         <Text name="seller_contact" label="Phone or email for questions and complaints" value={s.seller_contact} />
@@ -1027,7 +1029,7 @@ admin.post('/shop', async (c) => {
   const badHandle = !!f('telegram') && !handle
   const upi = cleanUpi(f('upi_id'))
   const badUpi = !!f('upi_id') && !upi
-  const next: Partial<Settings> = { upi_id: badUpi ? s.upi_id : upi, telegram: badHandle ? s.telegram : handle, away: f('away') ? '1' : '', custom_off: f('custom_off') ? '1' : '' }
+  const next: Partial<Settings> = { upi_id: badUpi ? s.upi_id : upi, telegram: badHandle ? s.telegram : handle, instagram: cleanInstagram(f('instagram')), email: cleanEmail(f('email')), away: f('away') ? '1' : '', custom_off: f('custom_off') ? '1' : '' }
   for (const k of PLAIN) next[k] = f(k, 2000)
   for (const k of NUMBERS) next[k] = whole(f(k))
   if (!next.hold_hours) next.hold_hours = DEFAULTS.hold_hours

@@ -1,4 +1,3 @@
-import { encode } from 'uqr'
 import { iso, money } from './lib'
 import type { Order, Settings } from './lib'
 import { UNTIL_CHECKED, addEvent, holdUntil } from './orders'
@@ -7,7 +6,7 @@ import { UNTIL_CHECKED, addEvent, holdUntil } from './orders'
 // it holds the pieces, and Lisha confirms the order after she has seen the money in her bank app.
 
 export const upiLink = (s: Settings, o: Pick<Order, 'code'>, amount: number) =>
-  `upi://pay?${new URLSearchParams({ pa: s.upi_id, pn: s.upi_name || 'Lisha', am: amount.toFixed(2), cu: 'INR', tn: `Order ${o.code}` }).toString().replaceAll('+', '%20')}`
+  `upi://pay?${new URLSearchParams({ pa: s.upi_id, pn: s.upi_name || 'Lisha', am: amount.toFixed(2), cu: 'INR', tn: `Order ${o.code}` }).toString().replaceAll('+', '%20').replace('%40', '@')}`
 
 /** The 12 digits in a message that holds nothing else with digits, or ''. Apps show them with or without spaces. */
 export const cleanRef = (raw: string) => raw.replace(/[\s-]/g, '').match(/^\D*(\d{12})\D*$/)?.[1] ?? ''
@@ -64,42 +63,4 @@ export const refundPayment = async (db: D1Database, o: Order, amount: number, re
     db.prepare('UPDATE orders SET refunded = refunded + ?3 WHERE id = ?1 AND refunded = ?2').bind(o.id, o.refunded, amount),
   ])
   return done.at(-1)!.meta.changes > 0
-}
-
-// ---------- The code to scan ----------
-
-/** One path for the whole code, so it stays sharp at any size. */
-export const qrPath = (text: string) => {
-  const { data, size } = encode(text, { ecc: 'M', border: 2 })
-  return { size, d: data.flatMap((row, y) => row.flatMap((on, x) => (on ? `M${x} ${y}h1v1h-1z` : []))).join('') }
-}
-
-const CRC = Uint32Array.from({ length: 256 }, (_, n) => {
-  for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1
-  return n
-})
-const chunk = (type: string, body: Uint8Array) => {
-  const out = new Uint8Array(body.length + 12)
-  const view = new DataView(out.buffer)
-  view.setUint32(0, body.length)
-  out.set(new TextEncoder().encode(type), 4)
-  out.set(body, 8)
-  let crc = 0xffffffff
-  for (const byte of out.subarray(4, -4)) crc = CRC[(crc ^ byte) & 255] ^ (crc >>> 8)
-  view.setUint32(out.length - 4, ~crc >>> 0)
-  return out
-}
-/** The same code as a PNG file, because Telegram does not take drawings. */
-export const qrPng = async (text: string, scale = 10) => {
-  const { data, size } = encode(text, { ecc: 'M', border: 4 })
-  const side = size * scale
-  // Black and white with 8 bits per dot. Every row starts with a zero, which means "no filter".
-  const rows = new Uint8Array((side + 1) * side)
-  for (let y = 0; y < side; y++) for (let x = 0; x < side; x++) rows[y * (side + 1) + x + 1] = data[Math.floor(y / scale)][Math.floor(x / scale)] ? 0 : 255
-  const packed = await new Response(new Blob([rows]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer()
-  const head = new Uint8Array(13)
-  new DataView(head.buffer).setUint32(0, side)
-  new DataView(head.buffer).setUint32(4, side)
-  head[8] = 8
-  return new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', head), chunk('IDAT', new Uint8Array(packed)), chunk('IEND', new Uint8Array())], { type: 'image/png' })
 }

@@ -136,6 +136,8 @@ export const DEFAULTS = {
   upi_id: '',
   upi_name: '',
   telegram: '',
+  instagram: 'manifesting_the_art',
+  email: 'bhojwanilisha@gmail.com',
   bot_name: '',
   /** Lisha's own chat with the bot, for alerts. */
   bot_chat: '',
@@ -209,6 +211,12 @@ export const cleanHandle = (raw: string) => {
   const h = raw.trim().replace(/^(https?:\/\/)?(t\.me|telegram\.me)\//i, '').replace(/^@/, '').replace(/[/?].*$/, '')
   return /^[a-z]\w{4,31}$/i.test(h) ? h : ''
 }
+/** The username in an Instagram link or @name, or ''. */
+export const cleanInstagram = (raw: string) => {
+  const h = raw.trim().replace(/^(https?:\/\/)?(www\.)?instagram\.com\//i, '').replace(/^@/, '').replace(/[/?].*$/, '')
+  return /^[\w.]{1,30}$/.test(h) ? h : ''
+}
+export const cleanEmail = (raw: string) => (/^[^\s@<>"?&]+@[^\s@<>"?&]+\.[a-z]{2,}$/i.test(raw.trim()) ? raw.trim() : '')
 /** An address like name@bank, or ''. */
 export const cleanUpi = (raw: string) => (/^[\w.-]{2,}@[a-z][a-z0-9]+$/i.test(raw.trim()) ? raw.trim() : '')
 export const slugify = (v: string) =>

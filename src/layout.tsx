@@ -7,7 +7,7 @@ import type { Ctx } from './lib'
 
 export const NAME = 'Lisha Crocher and painting'
 
-export const Icon = ({ name }: { name: 'bag' | 'menu' | 'plus' | 'send' | 'close' | 'copy' | 'heart' | 'person' }) => {
+export const Icon = ({ name }: { name: 'bag' | 'menu' | 'plus' | 'send' | 'close' | 'copy' | 'heart' | 'person' | 'instagram' | 'mail' }) => {
   const d = {
     bag: 'M5 8h14l1 12H4L5 8Zm3.5 2.5V7a3.5 3.5 0 0 1 7 0v3.5',
     menu: 'M4 7h16M4 12h16M4 17h16',
@@ -16,6 +16,8 @@ export const Icon = ({ name }: { name: 'bag' | 'menu' | 'plus' | 'send' | 'close
     close: 'M6 6l12 12M18 6 6 18',
     copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
     heart: 'M12 20S4 15 4 9.2A4.2 4.2 0 0 1 12 7a4.2 4.2 0 0 1 8 2.2C20 15 12 20 12 20Z',
+    instagram: 'M8 3.5h8A4.5 4.5 0 0 1 20.5 8v8a4.5 4.5 0 0 1-4.5 4.5H8A4.5 4.5 0 0 1 3.5 16V8A4.5 4.5 0 0 1 8 3.5ZM12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM17 7h.01',
+    mail: 'M3.5 5.5h17v13h-17zM4 6l8 7 8-7',
     person: 'M12 11.5a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM4.5 20.5c.6-4 3.5-6 7.5-6s6.9 2 7.5 6',
   }[name]
   return (
@@ -89,14 +91,13 @@ export const Page = ({ c, title, description, image = '/share.png', at, hidden, 
               </p>
               <p><a href="/#lisha">About me</a></p>
             </div>
-            {(s.telegram || s.bot_name || s.seller_name || s.seller_address || s.seller_contact) && <div>
+            {(s.instagram || s.email || s.bot_name || s.seller_name || s.seller_address || s.seller_contact) && <div>
               <h2>Reach me</h2>
-              {s.telegram && (
-                <p>
-                  <a href={tgLink(s.telegram)}>@{s.telegram}</a> on Telegram. I only ever write from this account.
-                </p>
-              )}
-              {s.bot_name && <p>News about your order comes from <a href={tgLink(s.bot_name)}>@{s.bot_name}</a>.</p>}
+              <ul class="social">
+                {s.instagram && <li><a href={`https://www.instagram.com/${s.instagram}/`} target="_blank" rel="noopener" aria-label={`Instagram: ${s.instagram}`}><Icon name="instagram" /> {s.instagram}</a></li>}
+                {s.email && <li><a href={`mailto:${s.email}`} aria-label={`Email: ${s.email}`}><Icon name="mail" /> {s.email}</a></li>}
+                {s.bot_name && <li><a href={tgLink(s.bot_name)} target="_blank" rel="noopener" aria-label={`Telegram: ${s.bot_name}`}><Icon name="send" /> @{s.bot_name}</a></li>}
+              </ul>
               {s.seller_name && <p>{s.seller_name}</p>}
               {s.seller_address && <p>{s.seller_address}</p>}
               {s.seller_contact && <p>Questions or complaints: {s.seller_contact}</p>}

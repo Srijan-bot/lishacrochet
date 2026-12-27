@@ -6,18 +6,17 @@ import { money, saveSettings } from './lib'
 import type { App, Bindings, Settings } from './lib'
 import { PAYING, dueNow, getOrder, holdState, listOrders, rowStep, stepOf } from './orders'
 import type { FullOrder } from './orders'
-import { claimPayment, cleanRef, qrPng, upiLink } from './pay'
+import { claimPayment, cleanRef } from './pay'
 import { BUYER_STEPS, message } from './words'
 
 // The bot carries news to buyers and alerts to Lisha. Everything also shows on the order page,
 // so nothing breaks when Telegram is down or a buyer does not use it.
 
-const call = async <T>(env: Bindings, method: string, body: Record<string, unknown> | FormData): Promise<T | null> => {
+const call = async <T>(env: Bindings, method: string, body: Record<string, unknown>): Promise<T | null> => {
   if (!env.TELEGRAM_BOT_TOKEN) return null
-  const form = body instanceof FormData
   try {
     const res = await fetch(`${env.TELEGRAM_API ?? 'https://api.telegram.org'}/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, {
-      method: 'POST', body: form ? body : JSON.stringify(body), headers: form ? {} : { 'content-type': 'application/json' }, signal: AbortSignal.timeout(8000),
+      method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(8000),
     })
     const answer = await res.json<{ ok: boolean; result: T; description?: string }>()
     if (answer.ok) return answer.result
@@ -33,24 +32,18 @@ const call = async <T>(env: Bindings, method: string, body: Record<string, unkno
 const tappable = (text: string, parts: string[]) =>
   parts.filter((p) => p && text.includes(p)).map((p) => ({ type: 'code', offset: text.indexOf(p), length: p.length }))
 
-const say = async (env: Bindings, chat: string, text: string, codes: string[] = []) =>
-  (await call(env, 'sendMessage', { chat_id: chat, text: text.slice(0, 4096), entities: tappable(text, codes), link_preview_options: { is_disabled: true } })) !== null
+const say = async (env: Bindings, chat: string, text: string, codes: string[] = [], button?: { text: string; url: string }) =>
+  (await call(env, 'sendMessage', { chat_id: chat, text: text.slice(0, 4096), entities: tappable(text, codes), link_preview_options: { is_disabled: true }, ...(button && { reply_markup: { inline_keyboard: [[button]] } }) })) !== null
 
-/** Sends a buyer where their order stands. With something to pay, it comes with a code to scan. */
+/** Sends a buyer where their order stands. With something to pay, it comes with a button.
+ * Telegram only opens web addresses, so the button leads to the order page, and the one there opens the UPI app. */
 const sendNews = async (env: Bindings, s: Settings, full: FullOrder, origin: string) => {
   const { order: o, custom } = full
   if (!o.reach) return false
   const text = message(full, s, origin)
   const codes = [o.code, s.upi_id, o.tracking]
-  if (s.upi_id && PAYING.includes(stepOf(o, custom)) && holdState(full) !== 'ended' && text.length <= 1024) {
-    const form = new FormData()
-    form.append('chat_id', o.reach)
-    form.append('photo', await qrPng(upiLink(s, o, dueNow(o, custom))), 'pay.png')
-    form.append('caption', text)
-    form.append('caption_entities', JSON.stringify(tappable(text, codes)))
-    if (await call(env, 'sendPhoto', form)) return true
-  }
-  return say(env, o.reach, text, codes)
+  const pay = s.upi_id && PAYING.includes(stepOf(o, custom)) && holdState(full) !== 'ended'
+  return say(env, o.reach, text, codes, pay ? { text: `Pay ${money(dueNow(o, custom))}`, url: `${origin}/o/${o.token}` } : undefined)
 }
 
 /** After something the buyer did. They are looking at their order page, so it does not matter if this fails. */

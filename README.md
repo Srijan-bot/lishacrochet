@@ -78,7 +78,7 @@ An account keeps orders, saved pieces and drafts of custom ideas together on eve
 
 | Under Today | What it means | What to do |
 | --- | --- | --- |
-| Waiting for payment | The buyer sees the UPI ID, a code to scan and the amount | Nothing. The pieces are held for 12 hours (you can change this) and then go back on sale. |
+| Waiting for payment | The buyer sees the UPI ID, the amount and a button that opens their UPI app | Nothing. The pieces are held for 12 hours (you can change this) and then go back on sale. |
 | Check this payment | The buyer typed the 12-digit reference number of their payment | Find the money in your bank app and type the amount you see. A screenshot is not proof. |
 | Part of the money is missing | You received less than the total | Nothing. The buyer is asked for the rest. |
 | Confirmed | Paid. The buyer gets the order code and details, and the stock goes down | Make or pack it. |
