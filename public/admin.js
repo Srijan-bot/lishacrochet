@@ -21,8 +21,10 @@ const upload = async (file) => {
   body.append('large', large, 'large')
   body.append('small', await resize(bitmap, 640, type), 'small')
   const res = await fetch('/admin/photos', { method: 'POST', body })
-  if (!res.ok) throw new Error(res.status === 401 ? 'Please sign in again in another tab, then retry.' : 'The upload did not go through. Try again.')
-  return (await res.json()).src
+  if (res.status === 401) throw new Error('Please sign in again in another tab, then retry.')
+  const { src, error } = await res.json().catch(() => ({}))
+  if (!src) throw new Error(error ?? 'The upload did not go through. Try again.')
+  return src
 }
 
 for (const box of document.querySelectorAll('[data-photos]')) {

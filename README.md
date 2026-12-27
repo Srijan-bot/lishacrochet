@@ -2,7 +2,7 @@
 
 A phone-first shop for crochet and paintings. Buyers fill a bag on the website and send the order to Lisha on Telegram. Lisha runs everything from the admin at `/admin`: orders, customers, pieces, photos and all the shop's text.
 
-It runs on Cloudflare: one Worker, a D1 database, and an R2 bucket for photos.
+It runs on Cloudflare (one Worker and a D1 database) and keeps its photos in Supabase Storage.
 
 ## Try it on this computer
 
@@ -19,24 +19,27 @@ Open http://localhost:8787 for the shop and http://localhost:8787/admin for the 
 
 `npm run samples` adds ten example pieces, all marked "Sample". You can remove them with one button under Pieces.
 
+To add photos on this computer too, put the Supabase secret key (step 4 below) in `.dev.vars` as `SUPABASE_KEY=...`. Those photos go to the same bucket as the live shop's.
+
 ## Put it online
 
 1. Sign in to Cloudflare: `npx wrangler login`
-2. Create the database: `npx wrangler d1 create lisha-shop`. If you already have a D1 database, skip this step.
-3. Open `wrangler.jsonc`. Set `database_id` to your database's id and `database_name` to its name.
-4. Create the photo storage: `npx wrangler r2 bucket create lisha-media`. If Cloudflare says R2 is not enabled, open Storage & databases, R2, Overview in the dashboard and switch it on first.
-5. Create the tables: `npm run migrate`
-6. Publish: push to GitHub. The `lishacrochet` Worker is connected to the repository and publishes every push to `main`. To publish from this computer instead, run `npm run deploy`.
-7. Set the two keys. Each must be at least 20 characters, and different from the ones in `.dev.vars`:
+2. The database is a D1 database called `lishastorage`. Its id is in `wrangler.jsonc`. For a different one, change `database_id` and `database_name` there.
+3. Create the tables: `npm run migrate`
+4. Connect the photos. They go into the public Supabase bucket `products`, set under `vars` in `wrangler.jsonc`. In Supabase, open Settings, API Keys and copy a secret key (it starts with `sb_secret_`). Then run `npx wrangler secret put SUPABASE_KEY` and paste it. This key can read and change everything in the Supabase project, so never put it in a file that goes to GitHub.
+5. Publish: push to GitHub. The `lishacrochet` Worker is connected to the repository and publishes every push to `main`. To publish from this computer instead, run `npm run deploy`.
+6. Set the two keys. Each must be at least 20 characters, and different from the ones in `.dev.vars`:
    - `npx wrangler secret put ADMIN_KEY` is the key Lisha signs in with. Save it in a password manager.
    - `npx wrangler secret put SESSION_KEY` can be any long random text. Nobody types it again.
-8. Open `/admin` on the new address and follow the list called "Before you open the shop". Ordering stays closed until a Telegram username is saved.
+7. Open `/admin` on the new address and follow the list called "Before you open the shop". Ordering stays closed until a Telegram username is saved.
 
 To use your own domain, open the Worker in the Cloudflare dashboard and add it under Settings, Domains & Routes.
 
 Changing either key signs every device out.
 
 If you add a file to `migrations/`, run `npm run migrate` before you push. Publishing does not change the database.
+
+Supabase pauses free projects after about a week with little activity, and every photo stops loading until you press Resume in its dashboard. It emails a warning about a week before. Only its paid plan rules this out.
 
 ## Get a Telegram alert for every order (optional)
 
@@ -75,6 +78,7 @@ That updates every logo file. Change the name in page titles in `src/shop.tsx` (
 | `src/shop.tsx` | Storefront pages |
 | `src/admin.tsx` | Admin pages |
 | `src/orders.ts` | Prices, stock, holds, order stages, Telegram messages |
+| `src/photos.ts` | Saving, reading and deleting photos in Supabase |
 | `src/auth.ts` | Admin sign-in |
 | `src/lib.ts` | Types, settings and small helpers |
 | `public/` | Styles, browser scripts, fonts, logo, sample art |

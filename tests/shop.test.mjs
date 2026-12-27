@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
@@ -15,11 +16,35 @@ let server
 let cookie = ''
 let visitor = 0
 
+// Stands in for Supabase Storage: same addresses, same key header, same odd "400 means not found" answer.
+const PHOTO_KEY = 'sb_secret_only-for-tests'
+const photos = new Map()
+let storageWorks = true
+const storage = createServer(async (req, res) => {
+  const chunks = []
+  for await (const chunk of req) chunks.push(chunk)
+  const body = Buffer.concat(chunks)
+  const [, open, name] = req.url.match(/^\/storage\/v1\/object\/(public\/)?products\/?(.*)$/) ?? []
+  const answer = (status, headers = {}, data = '') => res.writeHead(status, headers).end(data)
+  if (req.method === 'GET' && open) {
+    const photo = photos.get(name)
+    if (!photo) return answer(400, {}, '{"statusCode":"404","code":"NoSuchKey"}')
+    return req.headers['if-none-match'] === photo.etag ? answer(304, { etag: photo.etag }) : answer(200, { etag: photo.etag, 'content-type': photo.type }, photo.body)
+  }
+  if (req.headers.apikey !== PHOTO_KEY) return answer(403)
+  if (!storageWorks && name?.includes('-s.')) return answer(500)
+  if (req.method === 'POST') photos.set(name, { body, type: req.headers['content-type'], etag: `"${name}"` })
+  else for (const gone of JSON.parse(body).prefixes) photos.delete(gone)
+  answer(200, {}, '{}')
+})
+
 before(async () => {
+  await new Promise((ok) => storage.listen(0, '127.0.0.1', ok))
   execFileSync(process.execPath, [wrangler, 'd1', 'migrations', 'apply', 'DB', '--local', '--persist-to', store], { stdio: 'pipe' })
   server = spawn(process.execPath, [
     wrangler, 'dev', '--port', String(PORT), '--inspector-port', '9339', '--persist-to', store,
     '--var', `ADMIN_KEY:${KEY}`, '--var', 'SESSION_KEY:another-long-value-for-tests', '--var', 'TELEGRAM_BOT_TOKEN:',
+    '--var', `SUPABASE_URL:http://127.0.0.1:${storage.address().port}`, '--var', `SUPABASE_KEY:${PHOTO_KEY}`,
   ])
   let log = ''
   server.stdout.on('data', (d) => (log += d))
@@ -37,6 +62,8 @@ before(async () => {
 after(() => {
   if (process.platform === 'win32') execFileSync('taskkill', ['/pid', String(server.pid), '/T', '/F'], { stdio: 'pipe' })
   else server.kill()
+  storage.close()
+  storage.closeAllConnections()
   try {
     rmSync(store, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
   } catch {
@@ -184,6 +211,15 @@ test('photos upload, load from the cache, and stay while an order shows them', a
   assert.equal(first.headers.get('content-type'), 'image/webp')
   await first.text()
   assert.equal((await fetch(SITE + src, { headers: { 'if-none-match': first.headers.get('etag') } })).status, 304)
+  assert.equal(photos.size, 2)
+  for (const path of ['/img/missing.webp', '/img/..%2F..%2Fbucket', '/img/notes.txt']) assert.equal((await fetch(SITE + path)).status, 404)
+
+  storageWorks = false
+  const failed = await send('image/webp')
+  assert.equal(failed.status, 502)
+  assert.match((await failed.json()).error, /did not accept/)
+  storageWorks = true
+  assert.equal((await post('/admin/photos', new FormData(), { cookie: '' })).status, 401)
 
   const p = await addPiece('With photo', { images: JSON.stringify([src]) })
   await buy([{ id: p.id, qty: 1 }])
@@ -193,8 +229,10 @@ test('photos upload, load from the cache, and stay while an order shows them', a
 
   const loose = await (await send('image/webp')).json()
   const q = await addPiece('No orders', { images: JSON.stringify([loose.src]) })
+  assert.equal(photos.has(loose.src.slice(5)), true)
   await post(`/admin/pieces/${q.id}/remove`, {})
   assert.equal((await fetch(SITE + loose.src)).status, 404)
+  assert.equal([...photos.keys()].some((name) => name.startsWith(loose.src.slice(5, -5))), false)
 })
 
 test("a buyer's words are shown as text, never as code", async () => {

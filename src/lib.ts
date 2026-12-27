@@ -2,11 +2,15 @@ import type { Context } from 'hono'
 
 export type Bindings = {
   DB: D1Database
-  MEDIA: R2Bucket
+
   LOGIN_LIMIT: RateLimit
   ORDER_LIMIT: RateLimit
   ADMIN_KEY: string
   SESSION_KEY: string
+  SUPABASE_URL: string
+  SUPABASE_BUCKET: string
+  /** Needed to add and delete photos. */
+  SUPABASE_KEY?: string
   /** Optional. When set, Lisha gets a Telegram message for every new order. */
   TELEGRAM_BOT_TOKEN?: string
 }

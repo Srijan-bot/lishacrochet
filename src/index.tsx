@@ -6,6 +6,7 @@ import { secureHeaders } from 'hono/secure-headers'
 import { admin } from './admin'
 import { loadSettings } from './lib'
 import type { App } from './lib'
+import { readPhoto } from './photos'
 import { NotFound, shop } from './shop'
 
 const app = new Hono<App>()
@@ -28,13 +29,9 @@ app.use(
 app.use(csrf())
 app.use(bodyLimit({ maxSize: 12 * 1024 * 1024 }))
 
-app.get('/img/:key', async (c) => {
-  const obj = await c.env.MEDIA.get(c.req.param('key'), { onlyIf: c.req.raw.headers })
-  if (!obj) return c.notFound()
-  const headers = new Headers({ etag: obj.httpEtag, 'x-content-type-options': 'nosniff', 'cache-control': 'public, max-age=31536000, immutable' })
-  obj.writeHttpMetadata(headers)
-  return 'body' in obj ? new Response(obj.body, { headers }) : new Response(null, { status: 304, headers })
-})
+// The pattern lets only plain photo names through, so nobody can reach anything else in the storage.
+app.get('/img/:name{[\\w-]+\\.(?:webp|jpg)}', async (c) =>
+  (await readPhoto(c.env, c.req.param('name'), c.req.header('if-none-match'))) ?? c.notFound())
 
 app.use(async (c, next) => {
   c.set('s', await loadSettings(c.env.DB))

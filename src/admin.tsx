@@ -4,6 +4,7 @@ import { pairingWord, requireAdmin, signIn, signOut } from './auth'
 import { DEFAULTS, cleanHandle, code, day, fields, moment, money, plural, saveSettings, slugify, small, tgLink, today } from './lib'
 import type { App, Bindings, Ctx, Customer, Order, OrderEvent, Product, Settings, Status } from './lib'
 import { SOLD, STAGES, TALKING_HOURS, findChat, getOrder, holdState, holdUntil, moves, replies, setStatus, stageIndex, statusName } from './orders'
+import { removePhotos, savePhotos } from './photos'
 
 export const admin = new Hono<App>()
 
@@ -371,24 +372,20 @@ const TYPES: Record<string, string> = { 'image/webp': 'webp', 'image/jpeg': 'jpg
 admin.post('/photos', async (c) => {
   const { large, small: little } = await c.req.parseBody()
   if (!(large instanceof File) || !(little instanceof File) || !TYPES[large.type] || large.type !== little.type) return c.json({ error: 'Only photos can be added.' }, 400)
-  const key = crypto.randomUUID()
-  const src = `/img/${key}.${TYPES[large.type]}`
-  const httpMetadata = { contentType: large.type }
-  await Promise.all([
-    c.env.MEDIA.put(src.slice(5), await large.arrayBuffer(), { httpMetadata }),
-    c.env.MEDIA.put(small(src).slice(5), await little.arrayBuffer(), { httpMetadata }),
-  ])
+  if (!c.env.SUPABASE_KEY) return c.json({ error: 'Photo storage is not set up yet. See "Put it online" in the README.' }, 503)
+  const src = `/img/${crypto.randomUUID()}.${TYPES[large.type]}`
+  if (!(await savePhotos(c.env, { [src.slice(5)]: large, [small(src).slice(5)]: little }))) return c.json({ error: 'The photo storage did not accept the photo. Try again in a minute.' }, 502)
   return c.json({ src })
 })
 
-/** Deletes a photo from R2 unless an order or another piece still shows it. */
+/** Deletes a photo from storage unless an order or another piece still shows it. */
 const dropPhoto = async (env: Bindings, src: string) => {
   if (!src.startsWith('/img/')) return
   const used = await env.DB.prepare(
     `SELECT 1 FROM order_items WHERE image = ?1 UNION ALL SELECT 1 FROM order_events WHERE image = ?1
      UNION ALL SELECT 1 FROM product_images WHERE src = ?1 UNION ALL SELECT 1 FROM settings WHERE value = ?1 LIMIT 1`,
   ).bind(src).first()
-  if (!used) await env.MEDIA.delete([src.slice(5), small(src).slice(5)])
+  if (!used) await removePhotos(env, [src.slice(5), small(src).slice(5)])
 }
 
 // ---------- Pieces ----------
