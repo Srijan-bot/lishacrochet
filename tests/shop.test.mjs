@@ -39,9 +39,8 @@ const storage = createServer(async (req, res) => {
   const answer = (status, headers = {}, data = '') => res.writeHead(status, headers).end(data)
   if (req.url.startsWith(`/bot${TOKEN}/`)) {
     if (!telegramWorks) return answer(403, {}, '{"ok":false,"description":"bot was blocked by the user"}')
-    const form = !req.headers['content-type'].includes('json')
-    const data = form ? Object.fromEntries(await new Response(body, { headers: { 'content-type': req.headers['content-type'] } }).formData()) : JSON.parse(body)
-    telegram.push({ method: req.url.split('/').at(-1), chat: data.chat_id, text: data.text ?? data.caption, ...data })
+    const data = JSON.parse(body)
+    telegram.push({ method: req.url.split('/').at(-1), chat: data.chat_id, ...data })
     return answer(200, {}, JSON.stringify({ ok: true, result: { username: 'lisha_test_bot' } }))
   }
   if (req.url === '/token') {
@@ -188,7 +187,7 @@ test('the server sets the price, and the order page shows how to pay it', async 
   const code = Number(d + m + y + id).toString(16).toUpperCase()
   const link = new URL(html.match(/href="(upi:[^"]+)"/)[1].replaceAll('&amp;', '&'))
   assert.deepEqual(Object.fromEntries(link.searchParams), { pa: 'lisha@testbank', pn: 'Lisha Test', am: '880.00', cu: 'INR', tn: `Order ${code}` })
-  assert.ok(html.includes('Pay ₹880 to confirm your order') && html.includes('UPI code to scan'))
+  assert.ok(html.includes('Pay ₹880 to confirm your order') && html.includes('Pay ₹880 with my UPI app') && html.includes('lisha@testbank') && !html.includes('<figure'))
   // Anyone with the link can open this page, so it does not show where the buyer lives.
   assert.ok(!html.includes('Rose Street'))
   assert.ok((await page(`/admin/orders/${id}`)).includes('12 Rose Street'))
@@ -289,9 +288,10 @@ test('a normal order goes from bot message to payment to tracking number', async
   const start = (await page(path)).match(/t\.me\/lisha_test_bot\?start=(\w+)/)[1]
   await write(77, `/start ${start}`)
   const pay = telegram.at(-1)
-  assert.equal(pay.method, 'sendPhoto')
+  assert.equal(pay.method, 'sendMessage')
   assert.match(pay.text, /Amount: ₹580\nUPI ID: lisha@testbank/)
-  assert.deepEqual([...new Uint8Array(await pay.photo.arrayBuffer())].slice(1, 4), [80, 78, 71])
+  assert.equal(pay.reply_markup.inline_keyboard[0][0].text, 'Pay ₹580')
+  assert.match(pay.reply_markup.inline_keyboard[0][0].url, /\/o\/\w{32}$/)
 
   // A forwarded button does not take the order's news away.
   await write(88, `/start ${start}`)
@@ -392,6 +392,16 @@ test('an ended hold can be taken again only while the piece is free', async () =
   await post(`/admin/orders/${id}/missing`, { ref })
   assert.equal((await buy([{ id: p.id, qty: 1 }])).status, 303)
   assert.match((await post(`${path}/hold`, {})).headers.get('location'), /note=taken/)
+})
+
+test('contact links show at the bottom of every page', async () => {
+  await openShop({ instagram: 'https://www.instagram.com/some.maker/?hl=en', email: 'hello@example.com' })
+  const html = await page('/')
+  assert.ok(html.includes('href="https://www.instagram.com/some.maker/"') && html.includes('href="mailto:hello@example.com"'))
+  await openShop({ instagram: 'javascript:alert(1)', email: 'no email' })
+  const bare = await page('/')
+  assert.ok(!bare.includes('instagram.com') && !bare.includes('mailto:'))
+  await openShop()
 })
 
 test('ordering closes while Lisha is away or has no UPI ID', async () => {

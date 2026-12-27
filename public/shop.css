@@ -152,6 +152,8 @@ main:has(> .custom:last-child) + footer { margin-top: 0; padding-top: 72px; }
 footer h2 { font-size: 1.25rem; margin-bottom: 10px; }
 footer p + p { margin-top: 10px; }
 footer p { color: #d9e6e1; }
+.social a { display: inline-flex; align-items: center; gap: 12px; min-height: 44px; overflow-wrap: anywhere; }
+.social + p { margin-top: 10px; }
 
 /* Piece */
 .piece { display: grid; gap: 22px; }
@@ -294,9 +296,6 @@ dt { color: var(--soft); }
 .upi .quiet { flex: none; }
 .pay header b { font-size: 2.3rem; }
 .pay form { display: grid; gap: 14px; padding-top: 14px; border-top: 2px dashed #e6a9bf; }
-.pay figure { display: grid; justify-items: center; gap: 10px; }
-.pay svg:not(.icon) { width: 200px; padding: 12px; border-radius: 10px; background: #fff; }
-.pay figcaption { max-width: 30em; text-align: center; color: var(--soft); font-size: .9375rem; }
 .order .lead { font-size: 1.1875rem; }
 .handoff { display: grid; gap: 12px; }
 .handoff form { display: grid; }

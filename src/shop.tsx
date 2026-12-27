@@ -8,7 +8,7 @@ import { PAYING, STAGES, choices, daysFor, deliveryFor, dueNow, getOrder, holdAg
 import type { Bag, Buyer } from './orders'
 import { CRAFTS, cleanPhone, day, fields, isDate, isOpen, iso, moment, money, plural, small, tgLink, today } from './lib'
 import type { App, Ctx, Order, OrderEvent, Product, Settings } from './lib'
-import { MAX_MISSING, claimPayment, cleanRef, qrPath, upiLink } from './pay'
+import { MAX_MISSING, claimPayment, cleanRef, upiLink } from './pay'
 import { words } from './words'
 
 // Drawn once, because a full shelf shows it on every card.
@@ -93,7 +93,7 @@ const HowItWorks = ({ s }: { s: Settings }) => (
     <h2>How buying from me works</h2>
     <ol>
       <li><b>Fill your bag here.</b> You see the full price with delivery before you order.</li>
-      <li><b>Pay by UPI.</b> Your order page shows my UPI ID and a code to scan. The money comes straight to me.</li>
+      <li><b>Pay by UPI.</b> Your order page shows my UPI ID and a button that opens your UPI app with the amount filled in. The money comes straight to me.</li>
       <li><b>I confirm and send it.</b> I check the payment myself and send you the tracking number{s.bot_name && ' on Telegram'}. {s.reply_text}</li>
     </ol>
   </section>
@@ -356,7 +356,7 @@ const BagPage = ({ c, b, errors = {} }: { c: Ctx; b?: Buyer; errors?: Errors }) 
           {isOpen(s) ? (
             <>
               <button class="buy wide">Place order and pay</button>
-              <p class="fine">I hold ready pieces for {plural(s.hold_hours, 'hour')} while you pay. The next page shows my UPI ID and a code to scan.{!me && googleReady(c.env) && <> You can order without an account, or <a href="/me/google?to=/bag">sign in with Google</a> to keep all your orders together.</>}</p>
+              <p class="fine">I hold ready pieces for {plural(s.hold_hours, 'hour')} while you pay. The next page shows my UPI ID and a button that opens your UPI app.{!me && googleReady(c.env) && <> You can order without an account, or <a href="/me/google?to=/bag">sign in with Google</a> to keep all your orders together.</>}</p>
             </>
           ) : (
             <p class="alert">{s.away ? s.away_text : 'Ordering is not open yet. Please come back soon.'}</p>
@@ -440,15 +440,11 @@ const NOTES: Record<string, string> = {
 
 const PayCard = ({ o, s, amount }: { o: Order; s: Settings; amount: number }) => {
   const link = upiLink(s, o, amount)
-  const qr = qrPath(link)
   return (
     <section class="receipt pay" aria-label="Pay by UPI">
       <header><b>{money(amount)}</b><span>{o.code}</span></header>
-      <a class="buy wide" href={link}>Pay with my UPI app</a>
-      <figure>
-        <svg viewBox={`0 0 ${qr.size} ${qr.size}`} role="img" aria-label="UPI code to scan" shape-rendering="crispEdges"><path d={qr.d} /></svg>
-        <figcaption>Or scan this with any UPI app. On this phone, take a screenshot and open it in the app.</figcaption>
-      </figure>
+      <a class="buy wide" href={link}>Pay {money(amount)} with my UPI app</a>
+      <p>The button works on a phone. On a computer, or if it does not open, pay {money(amount)} to this UPI ID in your app:</p>
       <div class="upi">
         <span>UPI ID<b id="upi">{s.upi_id}</b></span>
         <button class="quiet" data-copy="#upi"><Icon name="copy" /> Copy</button>
@@ -460,7 +456,7 @@ const PayCard = ({ o, s, amount }: { o: Order; s: Settings; amount: number }) =>
           <button class="buy wide">I have paid</button>
         </form>
       ) : <p class="alert">{NOTES.stop}</p>}
-      <p class="fine">I never ask for your UPI PIN, and I never ask you to scan a code to receive money.</p>
+      <p class="fine">Pay only to this UPI ID. I never send a QR code, and I never ask for your UPI PIN.</p>
     </section>
   )
 }
