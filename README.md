@@ -45,7 +45,9 @@ In the admin, open Pieces:
 
 To use your own domain, open the Worker in the Cloudflare dashboard and add it under Settings, Domains & Routes.
 
-A device stays signed in for 60 days. Changing `ADMIN_EMAIL` or `SUPABASE_KEY` signs every device out; changing only the password does not.
+A device stays signed in for 60 days. Changing `ADMIN_EMAIL` or `SUPABASE_KEY` signs every device out, and deleting or banning the user in Supabase does so within a minute. Changing only the password does not.
+
+To hand the admin to another person, do step 6 again with their email. Adding the user in Supabase is not enough, because only the email in `ADMIN_EMAIL` gets in.
 
 If you add a file to `migrations/`, run `npm run migrate` before you push. Publishing does not change the database.
 

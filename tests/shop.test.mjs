@@ -22,6 +22,8 @@ let visitor = 0
 const TOKEN = '42:only-for-tests'
 const telegram = []
 let telegramWorks = true
+// The admin's user in Supabase. The next sign-in gets the last one.
+const users = new Map([['user-1', { email: EMAIL }]])
 // Stands in for Google. The next sign-in gets these facts.
 let google = {}
 
@@ -51,7 +53,11 @@ const storage = createServer(async (req, res) => {
   if (req.url === '/auth/v1/token?grant_type=password' && req.headers.apikey === PHOTO_KEY) {
     const { email, password } = JSON.parse(body)
     // Anyone can have an account here, as in a real project with sign-ups open.
-    return password === PASSWORD ? answer(200, {}, JSON.stringify({ user: { email } })) : answer(400, {}, '{"error_code":"invalid_credentials"}')
+    return password === PASSWORD ? answer(200, {}, JSON.stringify({ user: { id: [...users.keys()].at(-1), email } })) : answer(400, {}, '{"error_code":"invalid_credentials"}')
+  }
+  if (req.url.startsWith('/auth/v1/admin/users/') && req.headers.apikey === PHOTO_KEY) {
+    const user = users.get(req.url.split('/').at(-1))
+    return user ? answer(user.status ?? 200, {}, JSON.stringify(user)) : answer(404, {}, '{"error_code":"user_not_found"}')
   }
   if (req.method === 'GET' && open) {
     const photo = photos.get(name)
@@ -417,6 +423,23 @@ test('the admin is locked, and other websites cannot use it', async () => {
   let last
   for (let i = 0; i < 8; i++) last = await post('/admin/login', { email: EMAIL, password: 'wrong' }, { ...noCookie, ...same })
   assert.ok((await last.text()).includes('Too many tries'))
+})
+
+test('an admin removed in Supabase loses access on devices that are signed in', async () => {
+  const visit = async (id, change) => {
+    users.set(id, { email: EMAIL })
+    const res = await post('/admin/login', { email: EMAIL, password: PASSWORD }, { cookie: '' })
+    assert.equal(res.status, 303)
+    change(id)
+    const got = await fetch(`${SITE}/admin`, { redirect: 'manual', headers: { cookie: res.headers.get('set-cookie').split(';')[0] } })
+    users.delete(id)
+    return got.status
+  }
+  assert.equal(await visit('user-2', () => {}), 200)
+  assert.equal(await visit('user-3', (id) => users.delete(id)), 302, 'deleted')
+  assert.equal(await visit('user-4', (id) => users.set(id, { email: EMAIL, banned_until: '2999-01-01T00:00:00Z' })), 302, 'banned')
+  assert.equal(await visit('user-5', (id) => users.set(id, { email: 'other@example.com' })), 302, 'another email')
+  assert.equal(await visit('user-6', (id) => users.set(id, { status: 500 })), 200, 'Supabase is down')
 })
 
 test('photos upload, load from the cache, and stay while an order shows them', async () => {

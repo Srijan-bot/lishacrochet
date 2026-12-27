@@ -31,19 +31,38 @@ export const signIn = async (c: Ctx, email: string, password: string) => {
     console.error('Supabase refused a sign-in', res.status, error_code)
     return 'down'
   }
-  const { user } = await res.json<{ user?: { email?: string } }>()
-  if (clean(user?.email) !== clean(c.env.ADMIN_EMAIL)) return 'wrong'
-  await setSignedCookie(c, COOKIE, String(Date.now() + DAYS * 86_400_000), secret(c.env), {
+  const { user } = await res.json<{ user?: { id?: string; email?: string } }>()
+  if (!user?.id || clean(user.email) !== clean(c.env.ADMIN_EMAIL)) return 'wrong'
+  await setSignedCookie(c, COOKIE, `${Date.now() + DAYS * 86_400_000} ${user.id}`, secret(c.env), {
     prefix: 'host', secure: true, path: '/', httpOnly: true, sameSite: 'Lax', maxAge: DAYS * 86_400,
   })
   return null
 }
 export const signOut = (c: Ctx) => deleteCookie(c, COOKIE, { prefix: 'host', secure: true, path: '/' })
 
+// Remembered for a minute, so that not every page waits for Supabase.
+const checked = new Map<string, number>()
+/** False once the user is deleted, banned or given another email in Supabase. When Supabase does not answer, the signed cookie still counts. */
+const stillAdmin = async (env: Bindings, id: string) => {
+  if (Date.now() - (checked.get(id) ?? 0) < 60_000) return true
+  try {
+    const res = await fetch(`${env.SUPABASE_URL}/auth/v1/admin/users/${encodeURIComponent(id)}`, { headers: { apikey: env.SUPABASE_KEY! }, signal: AbortSignal.timeout(4000) })
+    if (res.status === 404) return false
+    if (!res.ok) throw new Error(`status ${res.status}`)
+    const user = await res.json<{ email?: string; banned_until?: string }>()
+    if (clean(user.email) !== clean(env.ADMIN_EMAIL) || Date.parse(user.banned_until ?? '') > Date.now()) return false
+  } catch (e) {
+    console.error('Could not ask Supabase about the admin', e)
+    return true
+  }
+  checked.set(id, Date.now())
+  return true
+}
+
 export const requireAdmin: MiddlewareHandler<App> = async (c, next) => {
-  // The cookie holds the time it ends. A missing or altered one reads as undefined or false.
-  const until = ready(c.env) && (await getSignedCookie(c, secret(c.env), COOKIE, 'host'))
-  if (!(Number(until) > Date.now())) return c.req.method === 'GET' ? c.redirect(`/admin/login?to=${encodeURIComponent(c.req.path)}`) : c.text('Please sign in again.', 401)
+  // The cookie holds the time it ends and the Supabase user. A missing or altered one reads as undefined or false.
+  const [until, id] = (ready(c.env) && (await getSignedCookie(c, secret(c.env), COOKIE, 'host')) || '').split(' ')
+  if (!id || !(Number(until) > Date.now()) || !(await stillAdmin(c.env, id))) return c.req.method === 'GET' ? c.redirect(`/admin/login?to=${encodeURIComponent(c.req.path)}`) : c.text('Please sign in again.', 401)
   await next()
 }
 
