@@ -1,0 +1,148 @@
+import type { Context } from 'hono'
+
+export type Bindings = {
+  DB: D1Database
+  MEDIA: R2Bucket
+  LOGIN_LIMIT: RateLimit
+  ORDER_LIMIT: RateLimit
+  ADMIN_KEY: string
+  SESSION_KEY: string
+  /** Optional. When set, Lisha gets a Telegram message for every new order. */
+  TELEGRAM_BOT_TOKEN?: string
+}
+export type App = { Bindings: Bindings; Variables: { s: Settings } }
+export type Ctx = Context<App>
+
+export type Product = {
+  id: number
+  slug: string
+  title: string
+  craft: 'crochet' | 'painting'
+  price: number
+  kind: 'one' | 'stock' | 'made'
+  stock: number
+  days: number
+  hours: number | null
+  size: string
+  materials: string
+  care: string
+  description: string
+  option_name: string
+  option_values: string
+  live: number
+  featured: number
+  sample: number
+  available: number
+  image: string
+}
+export type Status = 'new' | 'talking' | 'confirmed' | 'making' | 'sent' | 'delivered' | 'cancelled'
+export type Order = {
+  id: number
+  token: string
+  customer_id: number
+  status: Status
+  name: string
+  pincode: string
+  needed_by: string
+  gift: number
+  gift_note: string
+  message: string
+  subtotal: number
+  delivery: number
+  paid: number
+  tracking: string
+  hold_until: string
+  stock_taken: number
+  buyer_sent: number
+  created_at: string
+}
+export type OrderItem = { id: number; product_id: number | null; title: string; choice: string; image: string; price: number; qty: number; kind: Product['kind'] | null }
+export type OrderEvent = { id: number; text: string; image: string; shared: number; created_at: string }
+export type Customer = {
+  id: number
+  phone: string
+  name: string
+  telegram: string
+  pincode: string
+  address: string
+  notes: string
+  follow_up_on: string
+  follow_up_note: string
+  created_at: string
+}
+
+/** Everything Lisha can change under Shop in the admin, with what a new shop starts with. */
+export const DEFAULTS = {
+  telegram: '',
+  bot_chat: '',
+  headline: 'Crocheted and painted by me, Lisha.',
+  intro: 'Flowers that never wilt, soft little friends, and small paintings for your wall.',
+  hero: '',
+  about: 'I crochet and I paint. Every piece in this shop passes through my hands before it reaches yours, and every message is answered by me.',
+  about_image: '',
+  city: '',
+  delivery: '80',
+  free_above: '1500',
+  extra_days: '0',
+  hold_hours: '12',
+  reply_text: 'I reply to every message myself.',
+  pay_text: 'You pay nothing on this website. Once I confirm your order, I share the payment details in our Telegram chat.',
+  returns_text: 'If your parcel arrives damaged, send me a photo on Telegram within 24 hours and I will repair it, replace it or refund you.',
+  away: '',
+  away_text: 'I am away for a few days. You can look around, and ordering opens again soon.',
+  currency: '₹',
+  seller_name: '',
+  seller_address: '',
+  seller_contact: '',
+}
+export type Settings = typeof DEFAULTS
+
+export const loadSettings = async (db: D1Database): Promise<Settings> => {
+  const { results } = await db.prepare('SELECT key, value FROM settings').all<{ key: string; value: string }>()
+  return { ...DEFAULTS, ...Object.fromEntries(results.map((r) => [r.key, r.value])) }
+}
+export const saveSettings = (db: D1Database, values: Partial<Settings>) =>
+  db.batch(
+    Object.entries(values).map(([k, v]) =>
+      db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').bind(k, v),
+    ),
+  )
+
+export const money = (s: Settings, n: number) => s.currency + n.toLocaleString('en-IN')
+export const code = (id: number) => `LC-${id}`
+/** Every picture is stored twice: `name.webp` and a small `name-s.webp`. */
+export const small = (src: string) => src.replace(/\.(\w+)$/, '-s.$1')
+export const plural = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`
+
+export const iso = (ms = Date.now()) => new Date(ms).toISOString().slice(0, 19) + 'Z'
+const zone = { timeZone: 'Asia/Kolkata' } as const
+export const today = () => new Date().toLocaleDateString('en-CA', zone)
+/** "28 Dec" for a date or a time. */
+export const day = (v: string) => new Date(v).toLocaleDateString('en-IN', { ...zone, day: 'numeric', month: 'short' })
+/** "28 Dec, 6:00 pm" */
+export const moment = (v: string) =>
+  `${day(v)}, ${new Date(v).toLocaleTimeString('en-IN', { ...zone, hour: 'numeric', minute: '2-digit', hour12: true })}`
+
+export const holdLeft = (until: string) => (until > iso() ? `Held until ${moment(until)}` : 'The hold has ended, so others can buy these pieces')
+
+/** Returns +<country><number>, or '' when it cannot be a phone number. Bare numbers are read as Indian. */
+export const cleanPhone = (raw: string) => {
+  const digits = raw.replace(/\D/g, '')
+  if (raw.trim().startsWith('+') && !digits.startsWith('91')) return digits.length >= 8 && digits.length <= 15 ? `+${digits}` : ''
+  const local = digits.replace(/^(0|91)(?=\d{10}$)/, '')
+  return /^[6-9]\d{9}$/.test(local) ? `+91${local}` : ''
+}
+export const cleanHandle = (raw: string) => {
+  const h = raw.trim().replace(/^(https?:\/\/)?(t\.me|telegram\.me)\//i, '').replace(/^@/, '').replace(/[/?].*$/, '')
+  return /^[a-z]\w{4,31}$/i.test(h) ? h : ''
+}
+export const slugify = (v: string) =>
+  v.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'piece'
+
+export const tgLink = (handle: string, text = '') => `https://t.me/${handle}${text && `?text=${encodeURIComponent(text)}`}`
+
+/** Form fields as trimmed strings. */
+export const fields = async (c: Ctx) => {
+  const body = await c.req.parseBody()
+  return (name: string, max = 200) => (typeof body[name] === 'string' ? (body[name] as string).trim().slice(0, max) : '')
+}

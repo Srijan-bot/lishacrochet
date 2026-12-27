@@ -1,0 +1,32 @@
+{
+  "name": "lisha-crocher-and-painting",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.19"
+  },
+  "scripts": {
+    "setup": "node scripts/setup.mjs && wrangler d1 migrations apply DB --local",
+    "samples": "wrangler d1 execute DB --local --file seed/samples.sql",
+    "dev": "wrangler dev",
+    "check": "wrangler types && tsc --noEmit",
+    "test": "node --test tests/*.test.mjs",
+    "migrate": "wrangler d1 migrations apply DB --remote",
+    "deploy": "wrangler deploy",
+    "logo": "node scripts/logo.mjs",
+    "art": "node scripts/art.mjs"
+  },
+  "dependencies": {
+    "hono": "^5.0.6"
+  },
+  "devDependencies": {
+    "@fontsource-variable/anek-latin": "^6.0.0",
+    "@fontsource/shrikhand": "^6.0.0",
+    "@resvg/resvg-js": "^2.6.2",
+    "opentype.js": "^2.0.2",
+    "sharp": "^0.35.6",
+    "typescript": "^7.1.2",
+    "wawoff2": "^2.0.1",
+    "wrangler": "^4.177.0"
+  }
+}

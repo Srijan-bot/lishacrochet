@@ -1,0 +1,190 @@
+// Runs the real Worker on a throwaway local database. Nothing here touches Cloudflare or your own local data.
+import assert from 'node:assert/strict'
+import { execFileSync, spawn } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, before, test } from 'node:test'
+
+const PORT = 8799
+const SITE = `http://localhost:${PORT}`
+const KEY = 'test-key-for-local-tests-only'
+const wrangler = 'node_modules/wrangler/bin/wrangler.js'
+const store = mkdtempSync(join(tmpdir(), 'lisha-test-'))
+let server
+let cookie = ''
+let visitor = 0
+
+before(async () => {
+  execFileSync(process.execPath, [wrangler, 'd1', 'migrations', 'apply', 'DB', '--local', '--persist-to', store], { stdio: 'pipe' })
+  server = spawn(process.execPath, [
+    wrangler, 'dev', '--port', String(PORT), '--inspector-port', '9339', '--persist-to', store,
+    '--var', `ADMIN_KEY:${KEY}`, '--var', 'SESSION_KEY:another-long-value-for-tests', '--var', 'TELEGRAM_BOT_TOKEN:',
+  ])
+  let log = ''
+  server.stdout.on('data', (d) => (log += d))
+  server.stderr.on('data', (d) => (log += d))
+  for (let i = 0; ; i++) {
+    if (await fetch(SITE).then((r) => r.ok, () => false)) break
+    assert.ok(i < 60, `The server did not start.\n${log}`)
+    await new Promise((ok) => setTimeout(ok, 500))
+  }
+  const res = await post('/admin/login', { key: KEY })
+  assert.equal(res.status, 303)
+  cookie = res.headers.get('set-cookie').split(';')[0]
+  await openShop()
+})
+after(() => {
+  if (process.platform === 'win32') execFileSync('taskkill', ['/pid', String(server.pid), '/T', '/F'], { stdio: 'pipe' })
+  else server.kill()
+  try {
+    rmSync(store, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  } catch {
+    // Windows can hold the database file a moment longer. It is only a temporary folder.
+  }
+})
+
+// Each request comes from its own address, so the rate limits do not mix tests together.
+const post = (path, data, headers = {}) => {
+  const body = data instanceof FormData ? data : new URLSearchParams(data)
+  return fetch(SITE + path, { method: 'POST', redirect: 'manual', body, headers: { origin: SITE, cookie, 'cf-connecting-ip': `10.0.0.${++visitor}`, ...headers } })
+}
+const page = async (path) => (await fetch(SITE + path, { headers: { cookie } })).text()
+
+const openShop = (more = {}) => post('/admin/shop', { telegram: '@lisha_test_shop', delivery: '80', free_above: '1500', hold_hours: '12', headline: 'Hello', occasions: 'Birthday', ...more })
+const addPiece = async (title, more = {}) => {
+  const res = await post('/admin/pieces/new', { title, price: '500', craft: 'painting', kind: 'one', days: '3', live: '1', ...more })
+  assert.equal(res.status, 303)
+  const slug = title.toLowerCase().replaceAll(' ', '-')
+  return { slug, id: Number((await page('/admin/pieces')).match(new RegExp(`/admin/pieces/(\\d+)"[^]*?<b>${title}</b>`)).at(-1)) }
+}
+let phones = 9800000000
+const buy = (items, more = {}) =>
+  post('/order', { name: 'Asha Rao', phone: String(++phones), pincode: '560001', items: JSON.stringify(items), ...more })
+const lastOrder = async () => (await page('/admin/orders')).match(/\/admin\/orders\/(\d+)/)[1]
+const move = (id, from, to) => post(`/admin/orders/${id}/status`, { from, to })
+const stockOf = async (title) => (await page('/admin/pieces')).split(`<b>${title}</b><small>`)[1].split('</small>')[0]
+
+test('the server sets the price, and Telegram gets the finished order', async () => {
+  const p = await addPiece('Price check', { kind: 'stock', stock: '5', price: '400' })
+  const res = await buy([{ id: p.id, qty: 2, price: 1 }])
+  assert.equal(res.status, 303)
+  const html = await page(res.headers.get('location'))
+  const link = html.match(/href="(https:\/\/t\.me\/lisha_test_shop\?text=[^"]+)"/)[1]
+  const text = new URL(link.replaceAll('&amp;', '&')).searchParams.get('text')
+  assert.match(text, /this is my order LC-\d+/)
+  assert.match(text, /2 x Price check - Rs 800/)
+  assert.match(text, /Total: Rs 880/)
+  assert.ok(link.length < 3500)
+  assert.ok(html.includes('One step left'))
+})
+
+test('two people cannot order the same painting', async () => {
+  const p = await addPiece('Only one')
+  const results = await Promise.all([1, 2, 3, 4].map(() => buy([{ id: p.id, qty: 1 }])))
+  assert.equal(results.filter((r) => r.status === 303).length, 1)
+  assert.ok((await page('/p/only-one')).includes('On hold for someone'))
+})
+
+test('a wrong phone, PIN code or date is explained and nothing is saved', async () => {
+  const p = await addPiece('Careful form', { kind: 'made' })
+  const before = await lastOrder()
+  for (const [bad, message] of [
+    [{ phone: '12345' }, 'should have 10 digits'],
+    [{ pincode: '000000' }, 'has 6 digits'],
+    [{ needed_by: '2020-01-01' }, 'from today onwards'],
+    [{ name: '' }, 'tell me your name'],
+  ]) {
+    const res = await buy([{ id: p.id, qty: 1 }], bad)
+    assert.equal(res.status, 400)
+    assert.ok((await res.text()).includes(message), message)
+  }
+  assert.equal(await lastOrder(), before)
+})
+
+test('one phone number cannot hold the whole shop', async () => {
+  const p = await addPiece('Many wanted', { kind: 'made' })
+  const phone = '9811111111'
+  for (const status of [303, 303, 303, 429]) assert.equal((await buy([{ id: p.id, qty: 1 }], { phone })).status, status)
+})
+
+test('confirming takes stock once, and cancelling puts it back', async () => {
+  const p = await addPiece('Stock count', { kind: 'stock', stock: '3' })
+  await buy([{ id: p.id, qty: 2 }])
+  const id = await lastOrder()
+  assert.equal(await stockOf('Stock count'), '3 here, 2 on hold')
+  await move(id, 'new', 'talking')
+  await Promise.all([move(id, 'talking', 'confirmed'), move(id, 'talking', 'confirmed')])
+  assert.equal(await stockOf('Stock count'), '1 here')
+  await move(id, 'confirmed', 'cancelled')
+  assert.equal(await stockOf('Stock count'), '3 here')
+})
+
+test('an order cannot be confirmed when its piece is gone', async () => {
+  const p = await addPiece('Sold at a fair')
+  await buy([{ id: p.id, qty: 1 }])
+  const id = await lastOrder()
+  await post(`/admin/pieces/${p.id}`, { title: 'Sold at a fair', price: '500', craft: 'painting', kind: 'one', sold: '1', live: '1' })
+  await move(id, 'new', 'talking')
+  assert.match((await move(id, 'talking', 'confirmed')).headers.get('location'), /said=stock/)
+  assert.ok((await page(`/admin/orders/${id}`)).includes('>To confirm<'))
+})
+
+test('ordering closes while Lisha is away or has no Telegram username', async () => {
+  const p = await addPiece('Closed shop', { kind: 'made' })
+  for (const closed of [{ away: '1' }, { telegram: '' }]) {
+    await openShop(closed)
+    assert.equal((await buy([{ id: p.id, qty: 1 }])).status, 400)
+  }
+  await openShop()
+  assert.equal((await buy([{ id: p.id, qty: 1 }])).status, 303)
+})
+
+test('the admin is locked, and other websites cannot use it', async () => {
+  const noCookie = { cookie: '' }
+  const get = await fetch(`${SITE}/admin/orders`, { redirect: 'manual' })
+  assert.equal(get.headers.get('location'), '/admin/login?to=%2Fadmin%2Forders')
+  assert.equal((await post('/admin/shop', { headline: 'x' }, noCookie)).status, 401)
+  assert.equal((await post('/admin/login', { key: 'wrong' }, noCookie)).status, 401)
+  assert.equal((await post('/admin/shop', { headline: 'x' }, { cookie: cookie.replace(/.$/, (c) => (c === '0' ? '1' : '0')) })).status, 401)
+  assert.equal((await post('/admin/shop', { headline: 'x' }, { origin: 'https://example.com' })).status, 403)
+  const next = await post('/admin/login', { key: KEY, to: '//example.com' }, noCookie)
+  assert.equal(next.headers.get('location'), '/admin')
+  const same = { 'cf-connecting-ip': '10.9.9.9' }
+  let last
+  for (let i = 0; i < 8; i++) last = await post('/admin/login', { key: 'wrong' }, { ...noCookie, ...same })
+  assert.ok((await last.text()).includes('Too many tries'))
+})
+
+test('photos upload, load from the cache, and stay while an order shows them', async () => {
+  const send = (type) => {
+    const body = new FormData()
+    for (const size of ['large', 'small']) body.append(size, new Blob([`picture ${size}`], { type }), size)
+    return post('/admin/photos', body)
+  }
+  assert.equal((await send('image/svg+xml')).status, 400)
+  const { src } = await (await send('image/webp')).json()
+  const first = await fetch(SITE + src)
+  assert.equal(first.headers.get('content-type'), 'image/webp')
+  await first.text()
+  assert.equal((await fetch(SITE + src, { headers: { 'if-none-match': first.headers.get('etag') } })).status, 304)
+
+  const p = await addPiece('With photo', { images: JSON.stringify([src]) })
+  await buy([{ id: p.id, qty: 1 }])
+  await post(`/admin/pieces/${p.id}`, { title: 'With photo', price: '500', craft: 'painting', kind: 'one', images: '[]' })
+  assert.equal((await fetch(SITE + src)).status, 200)
+  assert.match((await post(`/admin/pieces/${p.id}/remove`, {})).headers.get('location'), /said=used/)
+
+  const loose = await (await send('image/webp')).json()
+  const q = await addPiece('No orders', { images: JSON.stringify([loose.src]) })
+  await post(`/admin/pieces/${q.id}/remove`, {})
+  assert.equal((await fetch(SITE + loose.src)).status, 404)
+})
+
+test("a buyer's words are shown as text, never as code", async () => {
+  const p = await addPiece('Safe words', { kind: 'made' })
+  const res = await buy([{ id: p.id, qty: 1 }], { name: '<script>x</script>', message: '<img src=x>' })
+  assert.ok(!(await page(res.headers.get('location'))).includes('<script>x'))
+  const admin = await page(`/admin/orders/${await lastOrder()}`)
+  assert.ok(!admin.includes('<script>x') && !admin.includes('<img src=x>'))
+})
