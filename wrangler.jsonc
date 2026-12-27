@@ -10,7 +10,7 @@
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "lisha-shop",
+      "database_name": "lishastorage",
       "database_id": "2cd4d1e4-92c3-4e91-a28f-afc64fe2b087",
       "migrations_dir": "migrations"
     }
