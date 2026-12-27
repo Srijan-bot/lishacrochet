@@ -156,11 +156,17 @@ shop.get('/', async (c) => {
       <HowItWorks s={s} />
 
       <section class="lisha" id="lisha">
-        {s.about_image && <img src={s.about_image} srcset={`${small(s.about_image)} 640w, ${s.about_image} 1600w`} sizes="(min-width: 700px) 440px, 92vw" alt="Lisha" loading="lazy" />}
+        {s.about_image && (
+          <figure>
+            <span><img src={s.about_image} srcset={`${small(s.about_image)} 640w, ${s.about_image} 1600w`} sizes="(min-width: 700px) 300px, 240px" alt="Lisha" loading="lazy" /><img src="/flower.svg" alt="" width="64" height="64" loading="lazy" /></span>
+            <figcaption>{s.seller_name || 'Lisha'}{s.city && `, ${s.city}`}</figcaption>
+          </figure>
+        )}
         <div>
           <h2>Hello, I am Lisha</h2>
           {s.about.split(/\n+/).map((t) => <p>{t}</p>)}
-          {s.city && <p>I work from {s.city}.</p>}
+          {s.city && !s.about_image && <p>I work from {s.city}.</p>}
+          {s.instagram && <a class="more" href={`https://www.instagram.com/${s.instagram}/`} target="_blank" rel="noopener">See what I am making on Instagram</a>}
         </div>
       </section>
 

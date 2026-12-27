@@ -141,8 +141,15 @@ a:hover > .pic img { transform: scale(1.04); }
 .how b { font-size: 1.1875rem; }
 
 .lisha { display: grid; gap: 22px; margin-inline: var(--gutter); padding: 34px 0 56px; border-top: 1px solid var(--line); }
-.lisha > div { display: grid; gap: 12px; font-size: 1.1875rem; }
-.lisha img { width: 100%; max-width: 440px; aspect-ratio: 4 / 5; object-fit: cover; border-radius: 10px; }
+.lisha > div { display: grid; gap: 14px; justify-items: start; max-width: 34em; font-size: 1.1875rem; }
+.lisha h2 { margin-bottom: 4px; }
+.lisha figure { display: grid; gap: 10px; width: 240px; }
+/* Her photo as a soft patch: a pebble shape, one line of running stitch, and the flower from the logo */
+.lisha figure span { position: relative; padding: 9px; border: 2px dashed var(--pink); background: var(--blush); }
+.lisha figure span, .lisha span img:first-child { border-radius: 46% 54% 42% 58% / 52% 44% 56% 48%; }
+.lisha span img + img { position: absolute; right: 0; bottom: 4%; width: 24%; transform: rotate(14deg); }
+.lisha img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; }
+.lisha figcaption { text-align: center; font-size: .9375rem; color: var(--soft); }
 .ask-top { --edge: var(--sun); }
 .custom { --edge: var(--sun); display: grid; gap: 14px; justify-items: start; padding: 44px var(--gutter) 38px; background: var(--sun); }
 .custom .buy { background: var(--ink); }
@@ -338,7 +345,8 @@ pre { margin: 12px 0 0; padding: 14px; background: var(--blush); border-radius: 
   .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 36px 20px; }
   .band { padding-top: 70px; }
   .how ol { grid-template-columns: repeat(3, 1fr); gap: 34px; }
-  .lisha:has(img) { grid-template-columns: 1fr 1.3fr; align-items: center; gap: 50px; }
+  .lisha:has(img) { grid-template-columns: 300px 1fr; align-items: center; gap: 50px; }
+  .lisha figure { width: 100%; }
   .piece { grid-template-columns: 1.05fr 1fr; gap: 50px; padding: 20px var(--gutter) 40px; align-items: start; }
   .piece .about { padding: 0; }
   .about .heart { right: 0; }

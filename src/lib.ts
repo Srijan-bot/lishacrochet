@@ -137,6 +137,8 @@ export const DEFAULTS = {
   upi_name: '',
   telegram: '',
   instagram: 'manifesting_the_art',
+  threads: 'manifesting_the_art',
+  youtube: 'lishabhojwani1161',
   email: 'bhojwanilisha@gmail.com',
   bot_name: '',
   /** Lisha's own chat with the bot, for alerts. */
@@ -144,7 +146,7 @@ export const DEFAULTS = {
   headline: 'Crocheted and painted by me, Lisha.',
   intro: 'Flowers that never wilt, soft little friends, small paintings, and bottles painted by hand.',
   hero: '',
-  about: 'I crochet and I paint. Every piece in this shop passes through my hands before it reaches yours, and every message is answered by me.',
+  about: 'I crochet and I paint, and I enjoy it far too much to keep it all to myself. So, welcome to my shop!\n\nSome days it is yarn: flowers that never need water, soft toys, little things to wear or carry. Other days it is paint, on a canvas, a clay pot, or an old glass bottle I could not leave plain.\n\nI paint each canvas only once. If one makes you smile, take it home before somebody else does.\n\nAnd if you cannot decide, write to me. I will happily talk about yarn and paint with you.',
   about_image: '',
   city: '',
   delivery: 80,
@@ -211,11 +213,9 @@ export const cleanHandle = (raw: string) => {
   const h = raw.trim().replace(/^(https?:\/\/)?(t\.me|telegram\.me)\//i, '').replace(/^@/, '').replace(/[/?].*$/, '')
   return /^[a-z]\w{4,31}$/i.test(h) ? h : ''
 }
-/** The username in an Instagram link or @name, or ''. */
-export const cleanInstagram = (raw: string) => {
-  const h = raw.trim().replace(/^(https?:\/\/)?(www\.)?instagram\.com\//i, '').replace(/^@/, '').replace(/[/?].*$/, '')
-  return /^[\w.]{1,30}$/.test(h) ? h : ''
-}
+/** The username in an Instagram, Threads or YouTube link or @name, or ''. */
+export const cleanProfile = (raw: string) =>
+  raw.trim().match(/^(?:(?:https?:\/\/)?(?:www\.|m\.)?(?:instagram\.com|threads\.(?:com|net)|youtube\.com)\/)?@?([\w.-]{1,30})\/?(?:\?.*)?$/i)?.[1] ?? ''
 export const cleanEmail = (raw: string) => (/^[^\s@<>"?&]+@[^\s@<>"?&]+\.[a-z]{2,}$/i.test(raw.trim()) ? raw.trim() : '')
 /** An address like name@bank, or ''. */
 export const cleanUpi = (raw: string) => (/^[\w.-]{2,}@[a-z][a-z0-9]+$/i.test(raw.trim()) ? raw.trim() : '')

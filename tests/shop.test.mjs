@@ -395,12 +395,13 @@ test('an ended hold can be taken again only while the piece is free', async () =
 })
 
 test('contact links show at the bottom of every page', async () => {
-  await openShop({ instagram: 'https://www.instagram.com/some.maker/?hl=en', email: 'hello@example.com' })
+  await openShop({ instagram: 'https://www.instagram.com/some.maker/?hl=en', threads: '@some.maker', youtube: 'https://www.youtube.com/@some-maker1', email: 'hello@example.com' })
   const html = await page('/')
+  assert.ok(html.includes('href="https://www.threads.com/@some.maker"') && html.includes('href="https://www.youtube.com/@some-maker1"'))
   assert.ok(html.includes('href="https://www.instagram.com/some.maker/"') && html.includes('href="mailto:hello@example.com"'))
-  await openShop({ instagram: 'javascript:alert(1)', email: 'no email' })
+  await openShop({ instagram: 'javascript:alert(1)', threads: 'https://example.com/@me', youtube: 'https://www.youtube.com/channel/UC123', email: 'no email' })
   const bare = await page('/')
-  assert.ok(!bare.includes('instagram.com') && !bare.includes('mailto:'))
+  assert.ok(!bare.includes('instagram.com') && !bare.includes('threads.com') && !bare.includes('youtube.com') && !bare.includes('mailto:'))
   await openShop()
 })
 
