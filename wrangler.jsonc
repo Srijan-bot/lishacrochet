@@ -1,6 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "lisha-shop",
+  // Must be the same as the Worker's name in the Cloudflare dashboard.
+  "name": "lishacrochet",
   "main": "src/index.tsx",
   "compatibility_date": "2026-12-17",
   "assets": {

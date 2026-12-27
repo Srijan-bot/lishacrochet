@@ -24,9 +24,9 @@ Open http://localhost:8787 for the shop and http://localhost:8787/admin for the 
 1. Sign in to Cloudflare: `npx wrangler login`
 2. Create the database: `npx wrangler d1 create lisha-shop`. If you already have a D1 database, skip this step.
 3. Open `wrangler.jsonc`. Set `database_id` to your database's id and `database_name` to its name.
-4. Create the photo storage: `npx wrangler r2 bucket create lisha-media`
+4. Create the photo storage: `npx wrangler r2 bucket create lisha-media`. If Cloudflare says R2 is not enabled, open Storage & databases, R2, Overview in the dashboard and switch it on first.
 5. Create the tables: `npm run migrate`
-6. Publish: `npm run deploy`
+6. Publish: push to GitHub. The `lishacrochet` Worker is connected to the repository and publishes every push to `main`. To publish from this computer instead, run `npm run deploy`.
 7. Set the two keys. Each must be at least 20 characters, and different from the ones in `.dev.vars`:
    - `npx wrangler secret put ADMIN_KEY` is the key Lisha signs in with. Save it in a password manager.
    - `npx wrangler secret put SESSION_KEY` can be any long random text. Nobody types it again.
@@ -35,6 +35,8 @@ Open http://localhost:8787 for the shop and http://localhost:8787/admin for the 
 To use your own domain, open the Worker in the Cloudflare dashboard and add it under Settings, Domains & Routes.
 
 Changing either key signs every device out.
+
+If you add a file to `migrations/`, run `npm run migrate` before you push. Publishing does not change the database.
 
 ## Get a Telegram alert for every order (optional)
 
